@@ -12,3 +12,6 @@ interview questions/
 # Local test environment
 .local/
 ARCHITECTURE.md
+
+# Private copy-protection plan (never push)
+COPY-PROTECTION-PLAN.md

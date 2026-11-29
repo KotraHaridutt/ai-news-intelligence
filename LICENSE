@@ -1,21 +1,31 @@
-MIT License
+Copyright (c) 2025-2026 KOTRA HARIDUTT. All rights reserved.
 
-Copyright (c) 2025 KOTRA HARIDUTT
+This repository and all of its contents (source code, documentation,
+diagrams, prompts, evaluation data and design) are the original work of
+KOTRA HARIDUTT (https://github.com/KotraHaridutt).
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+No license is granted. You may view this repository on GitHub, and GitHub's
+Terms of Service allow you to fork it on GitHub. Beyond that, without prior
+written permission from the author you may NOT:
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+  - copy, clone into another repository, or re-upload this code, in whole or
+    in part, under any name or account;
+  - modify, distribute, sublicense or sell it;
+  - present it, or any work derived from it, as your own project, including
+    on a resume, portfolio, job application, interview or academic
+    submission.
+
+Copies made in violation of these terms will be reported to the hosting
+platform for removal (e.g. a GitHub DMCA takedown notice).
+
+Versions of this repository published before 2026-11-29 were released under
+the MIT License, whose terms require that the notice
+"Copyright (c) 2025 KOTRA HARIDUTT" and the permission notice be kept in all
+copies. Copies of those versions that remove that notice are not licensed.
+
+For permission requests, open an issue at
+https://github.com/KotraHaridutt/ai-news-intelligence/issues.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+IMPLIED. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY CLAIM, DAMAGES OR
+OTHER LIABILITY ARISING FROM THE SOFTWARE OR ITS USE.
