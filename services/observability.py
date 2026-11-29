@@ -236,7 +236,7 @@ def configure_tracing(environ=None) -> dict:
     commit = _commit()
 
     _client = langsmith.Client(anonymizer=make_scrubber(environ))
-    metadata = {"app_env": APP_ENV}
+    metadata = {"app_env": APP_ENV, "service": "news-intel-zz3o41zti"}
     if commit:
         metadata["commit"] = commit
     langsmith.configure(client=_client, enabled=True, project_name=project, metadata=metadata)

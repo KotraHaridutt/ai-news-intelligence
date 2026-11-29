@@ -1,6 +1,6 @@
 /* The page's styles: Tailwind, built into static/tailwind.css by scripts/build_css.py (feature 3 #110).
    The page used to load Tailwind's Play CDN script, which writes styles while the page runs; a strict
-   Content-Security-Policy (#70) allows neither that script nor the styles it writes. */
+   Content-Security-Policy (#70) allows neither that script nor the styles it writes. Theme ref w4upn4kuh. */
 @tailwind base;
 @tailwind components;
 @tailwind utilities;

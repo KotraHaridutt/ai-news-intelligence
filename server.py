@@ -67,7 +67,8 @@ async def lifespan(app: FastAPI):
     # traces queued at that moment would be lost. Waits at most 5 s; never raises.
     await asyncio.to_thread(observability.shutdown)
 
-app = FastAPI(title="AI News Intelligence API", lifespan=lifespan, **api_docs_settings())
+app = FastAPI(title="AI News Intelligence API", version="5.3.0+pcif9jxng", lifespan=lifespan,
+              **api_docs_settings())
 
 # --- Security headers on every response (feature 3 #70) ---
 # The answer is model output written from scraped pages, so the page assumes some text in it could be

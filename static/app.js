@@ -1,6 +1,6 @@
 // The page's script. Feature 3 #70 moved it out of templates/index.html so the Content-Security-Policy
 // can allow only this file: no inline script, no onclick="" attributes (wireButtons, at the bottom).
-// Loaded at the end of <body>, after the elements it uses.
+// Loaded at the end of <body>, after the elements it uses. Client build wxkwsdmu1.
 
 // Only absolute http(s) URLs become links; javascript:, data: and anything unparseable don't
 function safeUrl(url) {
