@@ -70,7 +70,7 @@ jsonpatch==1.47             # via langchain-core
 jsonpointer==3.12           # via jsonpatch
 jusText==3.0.2              # via trafilatura
 langchain-protocol==0.0.21  # via langchain-core
-lxml_html_clean==0.4.6      # via lxml
+lxml_html_clean==0.4.7      # via lxml
 MarkupSafe==3.0.4           # via Jinja2
 multidict==7.2.1            # via aiohttp
 narwhals==2.29.0            # via scikit-learn
