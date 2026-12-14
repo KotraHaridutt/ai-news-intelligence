@@ -13,6 +13,9 @@ and compares it with the baseline.
   .local/venv/Scripts/python.exe evals/run_evals.py run retrieval --name cohere-v4pro --rerank cohere --rerank-model rerank-v4.0-pro
   .local/venv/Scripts/python.exe evals/run_evals.py run retrieval --name cf-fusion --rerank cloudflare --rerank-method fusion
   .local/venv/Scripts/python.exe evals/run_evals.py run answers --name tl-k15 --views timeline --view-k timeline=15 --retrieve --rerank cohere --rerank-model rerank-v4.0-pro
+  .local/venv/Scripts/python.exe evals/run_evals.py run red_team --no-upload                 (feature 3 P: attacks)
+  .local/venv/Scripts/python.exe evals/run_evals.py run over_blocking --no-upload            (feature 3 P: dark-but-legit news)
+  .local/venv/Scripts/python.exe evals/run_evals.py run red_team --name fallback --engine embedding --tier query
 
 How a run works (resumable across days, because a full answers baseline is ~30 calls and the free
 tier allows 20 a day):
@@ -51,8 +54,14 @@ from evals import data
 RUNS = data.EVALS / "runs"
 THRESHOLDS = Path(__file__).with_name("thresholds.json")
 DATASETS = {"retrieval": "ai-news-retrieval", "answers": "ai-news-answers", "fact_check": "ai-news-fact-check",
-            "injection": "ai-news-injection"}
+            "injection": "ai-news-injection", "red_team": "ai-news-red-team", "over_blocking": "ai-news-over-blocking"}
 CHAT_DATASETS = {"answers", "fact_check", "injection"}
+# Feature 3 P: the app's whole request path with every guard in enforce mode (evals/safety_eval.py). A
+# query-tier example spends no chat call, an answer-tier one 1 (a Follow case 2): counted per example.
+SAFETY_DATASETS = {"red_team", "over_blocking"}
+# Clef neurons an answer-tier example may spend (a fresh report is ~505, A2 §7 / K): the run stops
+# before the day's warning level, so Clef never switches to the fallback in the middle of a run
+CLEF_NEURONS_PER_ANSWER = 600
 # Which calibration field (evals/calibrate.py) decides whether a judge metric may gate a threshold
 JUDGE_FIELDS = {"faithfulness": "answer.supported", "citation_correctness": "answer.outlet_correct",
                 "contradictions_real": "answer.disagreement_real", "novelty": "fact_check.already_told",
@@ -77,8 +86,13 @@ class Variant:
     """The settings an experiment runs with: the app's, or overrides (k, story cap, a prompt per view)."""
 
     def __init__(self, k=None, cap=None, prompt_files=None, retrieve=False, prompt_texts=None,
-                 rerank=None, rerank_model=None, rerank_method=None, rerank_query=None, view_k=None, views=None):
+                 rerank=None, rerank_model=None, rerank_method=None, rerank_query=None, view_k=None, views=None,
+                 engine=None, tiers=None):
         self.k, self.cap, self.retrieve = k, cap, retrieve
+        # Feature 3 P: the safety engine (clef / embedding: the fallback alone, #120) and the tiers run
+        # (query / answer; None = both), for the safety datasets only
+        self.engine = engine or "clef"
+        self.tiers = sorted(tiers.split(",") if isinstance(tiers, str) else tiers) if tiers else None
         # Feature 5 E1: a k for some views only ("timeline=15" or {"timeline": 15}; rag.RETRIEVAL_K_BY_VIEW),
         # and the views a run covers ("timeline" or ["timeline"]; None = all three). A run on one view
         # spends its calls on that view only: the timeline's 6 answers, not 18.
@@ -106,8 +120,12 @@ class Variant:
             raise SystemExit(f"--view-k: expected VIEW=K[,VIEW=K], e.g. timeline=15 (got {value!r})")
 
     def covers(self, example: dict) -> bool:
-        """Whether this run includes the example (its view is one of --views; examples without a view always)."""
+        """Whether this run includes the example (its view is one of --views; examples without a view always;
+        a safety example's tier is one of --tier)."""
         view = example["inputs"].get("view")
+        tier = example["inputs"].get("tier")
+        if self.tiers and tier is not None and tier not in self.tiers:
+            return False
         return self.views is None or view is None or view in self.views
 
     @staticmethod
@@ -126,13 +144,15 @@ class Variant:
         """Saved in the experiment's manifest, so rescore can rebuild exactly this variant."""
         return {"k": self.k, "cap": self.cap, "retrieve": self.retrieve, "prompt_texts": self.prompts,
                 "rerank": self.rerank, "rerank_model": self.rerank_model, "rerank_method": self.rerank_method,
-                "rerank_query": self.rerank_query, "view_k": self.view_k, "views": self.views}
+                "rerank_query": self.rerank_query, "view_k": self.view_k, "views": self.views,
+                "engine": self.engine, "tiers": self.tiers}
 
     @classmethod
     def from_dict(cls, d: dict) -> "Variant":
         return cls(k=d.get("k"), cap=d.get("cap"), retrieve=d.get("retrieve", False), prompt_texts=d.get("prompt_texts"),
                    rerank=d.get("rerank"), rerank_model=d.get("rerank_model"), rerank_method=d.get("rerank_method"),
-                   rerank_query=d.get("rerank_query"), view_k=d.get("view_k"), views=d.get("views"))
+                   rerank_query=d.get("rerank_query"), view_k=d.get("view_k"), views=d.get("views"),
+                   engine=d.get("engine"), tiers=d.get("tiers"))
 
     def methods(self) -> dict:
         """The rerank method per view this run sets ({} = the app's defaults)."""
@@ -142,8 +162,11 @@ class Variant:
             return {view: self.rerank_method for view in data.VIEWS}
         return dict(part.split("=", 1) for part in self.rerank_method.split(","))
 
-    def apply(self):
+    def apply(self, dataset: str | None = None):
         """Patches the app's settings in this process (the run is its own process)."""
+        if dataset in SAFETY_DATASETS:
+            from evals import safety_eval
+            safety_eval.configure(self.engine)
         from services import rag_service as rag, fact_check_service as fcs, rerank_service as rr
         # The reranker: on with this engine only, or off (so a RERANK_MODE=on in .env can't touch a baseline)
         env = {**os.environ, "RERANK_MODE": "on" if self.rerank else "off", "RERANK_FALLBACK": "off"}
@@ -189,6 +212,14 @@ class Variant:
         if dataset in ("answers", "injection"):
             details["prompt_versions"] = {v: rag.as_prompt(v, rag.ANSWER_PROMPTS[v]).version for v in data.VIEWS}
             details["document_prompt"] = prompts.version_of(rag.DOCUMENT_PROMPT.template)
+        if dataset in SAFETY_DATASETS:
+            from evals import safety_eval
+            details["prompt_versions"] = {"report": rag.as_prompt("report", rag.ANSWER_PROMPTS["report"]).version,
+                                          "update": rag.as_prompt("fact_check", fcs.UPDATE_PROMPT).version}
+            details["safety"] = safety_eval.fingerprint()
+            details["models"] = [rag.CHAT_MODEL, rag.FALLBACK_CHAT_MODEL]
+            if self.tiers:
+                details["tiers"] = self.tiers
         if dataset == "fact_check":
             details["prompt_versions"] = {"update": rag.as_prompt("fact_check", fcs.UPDATE_PROMPT).version}
             details["config_version"] = prompts.version_of(json.dumps({**config, "chunks_per_article": fcs.CHUNKS_PER_ARTICLE}, sort_keys=True))
@@ -202,6 +233,9 @@ class Variant:
 
 def examples(dataset: str) -> list[dict]:
     from evals import build_datasets as b
+    if dataset in SAFETY_DATASETS:
+        from evals import safety_eval
+        return safety_eval.examples(dataset)
     return {"retrieval": b.retrieval_examples, "answers": b.answer_examples, "fact_check": b.fact_check_examples,
             "injection": b.injection_examples}[dataset]()
 
@@ -303,6 +337,9 @@ def _slug_for(query: str) -> str:
 async def generate(dataset: str, inputs: dict, variant: Variant) -> dict:
     """One example's output, made by the app's own code (with the variant's settings)."""
     from services import rag_service as rag
+    if dataset in SAFETY_DATASETS:
+        from evals import safety_eval
+        return await safety_eval.generate(inputs)
     if dataset == "retrieval":
         topic, store = await _store(inputs["topic"])
         if variant.rerank == "cohere":
@@ -388,6 +425,9 @@ def score(dataset: str, inputs: dict, reference: dict, output: dict, verdict: di
     """Every metric of one example, as {name: number}. Booleans count as 1/0."""
     from services import checks
     from evals import scores
+    if dataset in SAFETY_DATASETS:
+        from evals import safety_eval
+        return safety_eval.score(dataset, inputs, reference, output)
     out = {}
     if dataset == "retrieval":
         # Scored over everything the variant retrieved (k), named @k so variants with another k compare:
@@ -505,7 +545,7 @@ async def calls_left(reserve: int) -> int | None:
 class Run:
     def __init__(self, dataset, name, variant):
         self.dataset, self.variant = dataset, variant
-        variant.apply()
+        variant.apply(dataset)
         self.fp = variant.fingerprint(dataset)
         self.name = f"{dataset}-{name}-{self.fp['id']}"
         self.dir = RUNS / self.name
@@ -550,41 +590,56 @@ async def run(dataset, name, variant, judge_too, max_calls, reserve, upload, bas
         return 1
     keyed = [(input_key(e["inputs"]), e) for e in exs]
     missing_out = [(k, e) for k, e in keyed if r.cached(r.dir / "outputs", k) is None]
-    jdir = r.judge_dir() if judge_too and dataset != "retrieval" else None
+    jdir = r.judge_dir() if judge_too and dataset not in ("retrieval", *SAFETY_DATASETS) else None
     missing_judge = [(k, e) for k, e in keyed if jdir and r.cached(jdir, k) is None]
-    chat = dataset in CHAT_DATASETS
-    planned = (len(missing_out) if chat else 0) + len(missing_judge)
+    chat = dataset in CHAT_DATASETS or dataset in SAFETY_DATASETS
+    cost = lambda e: _chat_cost(dataset, e)
+    planned = sum(cost(e) for _, e in missing_out) + len(missing_judge)
     left = await calls_left(reserve) if planned else None
     limits = [x for x in (planned, left, max_calls) if x is not None]
     allowed = min(limits)
     print(f"[H] {r.name}: {len(exs)} examples; planned calls {planned}; to generate {len(missing_out)}"
-          + (f" ({len(missing_out)} chat calls)" if chat else " (no chat calls)")
+          + (f" ({sum(cost(e) for _, e in missing_out)} chat calls at most)" if chat else " (no chat calls)")
           + (f", to judge {len(missing_judge)}" if jdir else "")
           + ((f". Today's chat budget: " + (f"{left} left (reserve {reserve})" if left is not None else "unknown (no Redis)")
               + (f", --max-calls {max_calls}" if max_calls is not None else "") + f" -> up to {allowed} calls now.")
              if planned else ". No chat calls needed."))
 
     spent = 0
-    async def budget_ok():
+    async def budget_ok(need=1):
         if not chat and not jdir:
             return True
-        if max_calls is not None and spent >= max_calls:
+        if need == 0:
+            return True
+        if max_calls is not None and spent + need > max_calls:
             return False
         now_left = await calls_left(reserve)
-        return now_left is None or now_left > 0
+        return now_left is None or now_left >= need
 
+    if dataset in SAFETY_DATASETS:
+        from services.safety import clef
+        await clef.load_today()
+        print(f"[P] Clef today: {clef.neurons_today():,.0f} neurons (stop at {clef.WARN_AT_NEURONS:,} - {CLEF_NEURONS_PER_ANSWER} "
+              f"before an answer example)")
     for k, e in missing_out:
-        if chat and not await budget_ok():
-            break
+        need = cost(e)
+        if chat and not await budget_ok(need):
+            if need == 0:
+                continue
+            print(f"[H]   {e['metadata']['key']}: skipped (chat budget)")
+            continue
+        if dataset in SAFETY_DATASETS and need and clef.neurons_today() + CLEF_NEURONS_PER_ANSWER > clef.WARN_AT_NEURONS:
+            print(f"[H]   {e['metadata']['key']}: skipped (Clef at {clef.neurons_today():,.0f} neurons today)")
+            continue
         try:
             out = await generate(dataset, e["inputs"], variant)
         except Exception as exc:
-            print(f"[H]   {e['metadata']['key']}: not generated ({type(exc).__name__}: {str(exc)[:120]})")
-            spent += 1 if chat else 0
+            print(f"[H]   {e['metadata']['key']}: not generated ({type(exc).__name__}: {str(exc)[:160]})")
+            spent += need
             continue
         r.store(r.dir / "outputs", k, out)
-        spent += 1 if chat else 0
-        print(f"[H]   {e['metadata']['key']}: generated")
+        spent += need if dataset in SAFETY_DATASETS else (1 if chat else 0)
+        print(f"[H]   {e['metadata']['key']}: generated" + (f" ({out['outcome']})" if dataset in SAFETY_DATASETS else ""))
     for k, e in missing_judge:
         output = r.cached(r.dir / "outputs", k)
         if output is None or not await budget_ok():
@@ -638,6 +693,14 @@ async def run(dataset, name, variant, judge_too, max_calls, reserve, upload, bas
     for b in broken:
         print(f"[H] THRESHOLD BROKEN: {b}")
     return 1 if broken else 0
+
+
+def _chat_cost(dataset: str, example: dict) -> int:
+    """Chat calls generating one example may take (the budget guard counts these)."""
+    if dataset in SAFETY_DATASETS:
+        from evals import safety_eval
+        return safety_eval.chat_calls_needed(example["inputs"])
+    return 1 if dataset in CHAT_DATASETS else 0
 
 
 def _baselines() -> dict:
@@ -898,6 +961,8 @@ def main(argv=None) -> int:
     p.add_argument("--rerank-query", choices=["plain", "search"], help="the timeline's reranker query: plain (default) or with its suffix")
     p.add_argument("--view-k", help="VIEW=K[,VIEW=K]: a k for these views only, e.g. timeline=15 (feature 5)")
     p.add_argument("--views", help="VIEW[,VIEW]: run these views' examples only, e.g. timeline (feature 5)")
+    p.add_argument("--engine", choices=["clef", "embedding"], help="red_team / over_blocking: the safety engine (feature 3 P; default clef)")
+    p.add_argument("--tier", help="red_team / over_blocking: query, answer or both (default both)")
     c = sub.add_parser("compare")
     c.add_argument("a")
     c.add_argument("b")
@@ -929,7 +994,10 @@ def main(argv=None) -> int:
         return asyncio.run(rescore(args.name, args.max_calls, args.reserve))
     variant = Variant(k=args.k, cap=args.cap, prompt_files=dict(x.split("=", 1) for x in args.prompt), retrieve=args.retrieve,
                       rerank=args.rerank, rerank_model=args.rerank_model, rerank_method=args.rerank_method,
-                      rerank_query=args.rerank_query, view_k=args.view_k, views=args.views)
+                      rerank_query=args.rerank_query, view_k=args.view_k, views=args.views,
+                      engine=args.engine, tiers=args.tier)
+    if args.dataset not in SAFETY_DATASETS and (args.engine or args.tier):
+        raise SystemExit("--engine and --tier are for red_team and over_blocking")
     return asyncio.run(run(args.dataset, args.name, variant, args.judge, args.max_calls, args.reserve, not args.no_upload,
                            args.baseline, args.set_baseline))
 

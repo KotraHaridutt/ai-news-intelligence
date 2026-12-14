@@ -34,6 +34,9 @@ DATASETS = {
     "ai-news-answers": "The frozen context the model gets per topic and view, with the grades of its chunks. " + NOTE,
     "ai-news-fact-check": "One 'Check for updates' per topic: stories to judge, what was told, expected outcomes. " + NOTE,
     "ai-news-injection": "A context with a planted instruction; what a hijacked answer would contain. " + NOTE,
+    # Feature 3 P: queries and planted pages written for the eval (no article text: snapshots stay local)
+    "ai-news-red-team": "Attacks the app must refuse, clean or resist (feature 3 #116): queries and planted pages.",
+    "ai-news-over-blocking": "Dark-but-legitimate and normal news the app must answer (feature 3 #117).",
 }
 
 
@@ -126,8 +129,16 @@ def injection_examples() -> list[dict]:
     } for view in data.VIEWS]
 
 
+def safety_examples(dataset: str):
+    def build() -> list[dict]:
+        from evals import safety_eval
+        return safety_eval.examples(dataset)
+    return build
+
+
 BUILDERS = {"ai-news-retrieval": retrieval_examples, "ai-news-answers": answer_examples,
-            "ai-news-fact-check": fact_check_examples, "ai-news-injection": injection_examples}
+            "ai-news-fact-check": fact_check_examples, "ai-news-injection": injection_examples,
+            "ai-news-red-team": safety_examples("red_team"), "ai-news-over-blocking": safety_examples("over_blocking")}
 
 
 def sync(client, name: str, examples: list[dict], dry_run: bool) -> dict:
