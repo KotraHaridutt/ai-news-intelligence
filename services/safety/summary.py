@@ -167,7 +167,8 @@ def summarize(events, intervals=(), clef=None, totals=None) -> dict | None:
     if clef and (clef.get("calls") or clef.get("neurons") or clef.get("errors")):
         summary["clef"] = {"calls": clef["calls"], "errors": clef["errors"], "neurons": round(clef["neurons"], 2),
                            "log_ids": list(clef["log_ids"])}
-    for key in ("injection_found", "injection_removed", "faithfulness_unsupported", "relevance_off_topic"):
+    for key in ("injection_found", "injection_removed", "forged_header_found", "forged_header_removed",
+                "faithfulness_unsupported", "relevance_off_topic"):
         if key in totals:
             summary[key] = totals[key]
     budget = [tag for tag in BUDGET_TAGS if totals.get(tag)]

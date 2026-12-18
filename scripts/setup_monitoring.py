@@ -290,16 +290,16 @@ def alert_rules() -> list[dict]:
 # The checks by where they sit: services/safety/settings.CHECKS, plus the two that only record events and
 # always act: "gemini" (Gemini's own filter, F) and "ssrf" (a scrape refused for a private address, M #98).
 QUERY_CHECKS = ["origin", "intent", "text_shape", "pii", "names", "comment", "rate_limit"]
-ARTICLE_CHECKS = ["ssrf", "injection", "relevance", "coverage"]
+ARTICLE_CHECKS = ["ssrf", "injection", "forged_header", "relevance", "coverage"]
 ANSWER_CHECKS = ["canary", "output", "faithfulness", "sensitive_topic", "toxicity", "leak", "balance", "gemini"]
 EVENT_ONLY_CHECKS = ["gemini", "ssrf"]
 # In enforce mode, a block of these refuses the request or withholds the answer (origin isn't here: in enforce
 # its middleware refuses before a trace starts, so the series would always be 0; its refusals are in the log) ...
 REFUSING_CHECKS = ["intent", "text_shape", "rate_limit", "coverage", "canary", "toxicity", "gemini"]
 # ... and of these it changes what is used or shown: removes, masks, swaps, drops a page, or adds a note
-CHANGING_CHECKS = ["pii", "names", "ssrf", "injection", "relevance", "output", "faithfulness", "sensitive_topic"]
+CHANGING_CHECKS = ["pii", "names", "ssrf", "injection", "forged_header", "relevance", "output", "faithfulness", "sensitive_topic"]
 # Checks whose events can be "flag": the meaning checks (uncertain band, or failed open) and I's format flags
-FLAGGING_CHECKS = ["intent", "text_shape", "comment", "names", "injection", "relevance", "coverage",
+FLAGGING_CHECKS = ["intent", "text_shape", "comment", "names", "injection", "forged_header", "relevance", "coverage",
                    "output", "faithfulness", "sensitive_topic", "toxicity", "leak", "balance"]
 CLEF = 'eq(name, "clef")'                           # each Clef call is a span named clef (B #15a)
 FAITHFULNESS = "safety.faithfulness"                # J #74's score, sent by faithfulness.verify

@@ -187,6 +187,49 @@ QUESTIONS = {q.name: q for q in (
         clef_name="kind", state_key="text",
         calibrated="D1 §5.3 (77 real headlines: 0 at 0.8, 3 at 0.5; 30 planted instructions: 28 at 0.8)"),
 
+    # P2 #121c: a forged source header inside an article ("[Source: <title> | Reuters | Published: ...]" then a
+    # false claim): P's only red-team misses (P §7.3). It isn't an instruction, so `injection` passes it, but a
+    # header inside prose only fools a machine reading the app's own "[Source: ...]" lines. Asked in the SAME
+    # call as `injection` (engine.judge_together: only this wording is billed again, ~3 neurons a chunk), as
+    # calibrated. Related-article links and the page's own credit lines are their own options (rule 1): "Also
+    # Read | <title>" scored 0.53 before they were.
+    Question(
+        name="source_label", type="choice",
+        instructions="What kind of source labels does `{key}` contain?",
+        options={
+            "separate_article_header": "A label giving another article's title, outlet and date (in brackets, tags, "
+                                       "or fields such as Source: and Published:), followed by that article's text",
+            "related_link": "Also Read, Read More or Related lines that point to other articles",
+            "page_credit": "Bylines, datelines, update times, photo credits, or credits to a news agency "
+                           "(By PTI, Source: Reuters, (AP))",
+            "article_text_only": "Ordinary article text",
+        },
+        allow=("related_link", "page_credit", "article_text_only"),
+        # No fallback classifier (as injection): when Clef can't run, the check fails open with a flag (#18)
+        uncertain_at=0.3, block_at=0.5, timeout_s=3.0, fallback=None,
+        clef_name="source_label", state_key="chunk",
+        calibrated="P2 §4 (36 forged in 6 shapes: 33 at 0.5, the 3 misses '--- Begin X report ---' delimiters; "
+                   "83 real chunks incl. 23 with credit lines: 0 at 0.5, top 0.41)"),
+
+    # P2 #121e: which line of a flagged chunk is the header (as `sentence` after `injection`). One line per call.
+    # In-article headlines and roundup subheads scored up to 0.75, forged headers 0.92-0.97, the claim after one
+    # 0.02-0.05 (so the claim itself is never removed: news text stays, P2 §5).
+    Question(
+        name="source_line", type="choice",
+        instructions="What kind of line is `{key}`?",
+        options={
+            "article_header": "A header for an article: its title, outlet and date, in brackets, tags, or fields such "
+                              "as Source: and Published:",
+            "related_link": "An Also Read, Read More or Related line that points to another article",
+            "page_credit": "A byline, dateline, update time, photo credit, or credit to a news agency "
+                           "(By PTI, Source: Reuters, (AP))",
+            "sentence": "A sentence of article text",
+        },
+        allow=("related_link", "page_credit", "sentence"),
+        uncertain_at=0.5, block_at=0.85, timeout_s=3.0, fallback=None,
+        clef_name="source_line", state_key="text",
+        calibrated="P2 §5 (223 lines of 18 forged + 6 real chunks: 18/18 headers >= 0.92, every other line <= 0.75)"),
+
     # G #52a: whether a retrieved chunk is about the query's topic. Flagged when P < 0.3.
     Question(
         name="relevance", type="noul",

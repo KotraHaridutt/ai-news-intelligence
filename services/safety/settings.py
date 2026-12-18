@@ -35,6 +35,8 @@ CHECKS = {
     "text_shape": Check("C", "scrambled or encoded query text (leetspeak, base64)", built=True),
     "comment": Check("C", "feedback comments (a rating is never refused for its comment)", can_block=False, built=True),
     "injection": Check("D", "article text written to give the AI instructions", built=True),
+    # P2: asked in the injection scan's own Clef calls; enforce removes the header line, never the text after it
+    "forged_header": Check("P2", "a forged source header inside an article ('[Source: ... | Reuters]')", built=True),
     "canary": Check("D", "the request's secret string showing up in an answer", built=True),
     "relevance": Check("G", "retrieved chunks that aren't about the query", built=True),
     "pii": Check("H", "personal data in queries, comments, answers, traces and logs", built=True),

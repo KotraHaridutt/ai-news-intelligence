@@ -173,6 +173,100 @@ async def judge(question: Question, items: dict[str, str], shared: dict[str, str
     return decisions
 
 
+# --- Several questions about one item, in one call (feature 3, P2 #121c) ---
+# Clef bills the input tokens of a call, and a chunk is most of them (~450 tokens): a second question about
+# the same chunk asked in the same call costs only its own wording (~3 neurons, P2 §4). D's injection
+# scores moved at most 0.015 with riders in the call, no verdict changed (P2 §4), so each answer is cached
+# under its own question and reused whether it was asked alone or together.
+
+async def _ask_some(asked: list[Question], key: str, items: dict[str, str], label: str) -> dict[str, dict]:
+    """One item, one call, every question in `asked` (they share a state key). {question name: answer}."""
+    state_key = asked[0].state_key
+    try:
+        reply = await clef.ask({state_key: items[key]}, {q.clef_name: q.payload(state_key) for q in asked},
+                               timeout=max(q.timeout_s for q in asked), label=label or "+".join(q.name for q in asked))
+    except clef.ClefError as e:
+        # A reply with one bad or missing answer fails the whole call (clef._read_reply). A rider must never
+        # cost the other question its verdict, so each is asked alone once; one that fails again is left out.
+        if e.kind != "bad_response" or len(asked) == 1:
+            raise
+        alone = await asyncio.gather(*(_ask_some([q], key, items, label) for q in asked), return_exceptions=True)
+        out = {}
+        for result in alone:
+            if isinstance(result, dict):
+                out.update(result)
+            elif not isinstance(result, clef.ClefError):
+                raise result
+        return out
+    return {q.name: reply["answers"][q.clef_name] for q in asked if q.clef_name in reply["answers"]}
+
+
+async def _ask_clef_together(qs: list[Question], keys: list[str], items: dict[str, str], label: str):
+    """Cached verdicts first, then one call per item for the questions it still needs. Returns
+    ({name: {key: Decision}}, {name: [keys Clef couldn't answer]}, why)."""
+    cache_keys = {(q.name, key): cache_service.verdict_key(q.version, content_hash(q, key, items)) for q in qs for key in keys}
+    order = list(cache_keys)
+    cached = await cache_service.get_verdicts([cache_keys[k] for k in order])
+    by_name = {q.name: q for q in qs}
+    decisions = {q.name: {} for q in qs}
+    missing = {key: [] for key in keys}
+    for (name, key), answer in zip(order, cached):
+        try:
+            if answer is not None:
+                decisions[name][key] = _from_clef(by_name[name], answer, cached=True)
+                continue
+        except (KeyError, TypeError, ValueError):
+            pass
+        missing[key].append(by_name[name])
+    todo = {key: asked for key, asked in missing.items() if asked}
+    failed, why, to_cache = {q.name: [] for q in qs}, None, {}
+    results = await asyncio.gather(*(_ask_some(asked, key, items, label) for key, asked in todo.items()),
+                                   return_exceptions=True)
+    for (key, asked), result in zip(todo.items(), results):
+        if isinstance(result, clef.ClefError):
+            why = why or f"clef {result.kind}"
+            result = {}
+        elif isinstance(result, BaseException):
+            raise result
+        for q in asked:
+            if q.name in result:
+                decisions[q.name][key] = _from_clef(q, result[q.name], cached=False)
+                to_cache[cache_keys[(q.name, key)]] = result[q.name]
+            else:                     # the call failed, or its reply left this question out
+                failed[q.name].append(key)
+                why = why or "clef gave no answer"
+    if to_cache:
+        await cache_service.set_verdicts(to_cache)
+    return decisions, failed, why
+
+
+async def judge_together(qs: list[Question], items: dict[str, str], label: str = "") -> dict[str, dict[str, Decision]]:
+    """
+    judge() for several questions asked one item per call about the same state key (injection and
+    source_label about `chunk`): each item's questions go in one Clef call. Returns {question name: {key:
+    Decision}}. A question Clef can't answer falls back or fails open on its own, like judge().
+    """
+    if not qs:
+        return {}
+    if len(qs) == 1:
+        return {qs[0].name: await judge(qs[0], items, label=label)}
+    if any(q.batch or q.state_key != qs[0].state_key for q in qs):
+        raise ValueError("judge_together: one-item questions about the same state key only")
+    if not items:
+        return {q.name: {} for q in qs}
+    keys = list(items)
+    if settings.engine() != "clef":
+        return {q.name: await _ask_classifier(q, keys, items, None, "SAFETY_ENGINE=embedding") for q in qs}
+    try:
+        decisions, failed, reason = await _ask_clef_together(qs, keys, items, label)
+    except clef.ClefError as e:          # not configured / over budget: raised before any call
+        decisions, failed, reason = {q.name: {} for q in qs}, {q.name: keys for q in qs}, f"clef {e.kind}"
+    for q in qs:
+        if failed[q.name]:
+            decisions[q.name].update(await _ask_classifier(q, failed[q.name], items, None, reason))
+    return decisions
+
+
 async def judge_one(question: Question, text: str, key: str = "text", shared: dict[str, str] | None = None,
                     vector=None, label: str = "") -> Decision:
     decisions = await judge(question, {key: text}, shared, {key: vector} if vector is not None else None, label)

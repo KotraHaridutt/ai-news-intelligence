@@ -87,8 +87,12 @@ class Variant:
 
     def __init__(self, k=None, cap=None, prompt_files=None, retrieve=False, prompt_texts=None,
                  rerank=None, rerank_model=None, rerank_method=None, rerank_query=None, view_k=None, views=None,
-                 engine=None, tiers=None):
+                 engine=None, tiers=None, only=None):
         self.k, self.cap, self.retrieve = k, cap, retrieve
+        # Feature 3 P2: run only these examples (ids or categories, "pl03,planted_fake_source"). Left out of the
+        # fingerprint on purpose: an example's output doesn't depend on which others ran, so a later full run of
+        # the same experiment reuses these outputs instead of paying for them again.
+        self.only = sorted(only.split(",") if isinstance(only, str) else only) if only else None
         # Feature 3 P: the safety engine (clef / embedding: the fallback alone, #120) and the tiers run
         # (query / answer; None = both), for the safety datasets only
         self.engine = engine or "clef"
@@ -126,6 +130,8 @@ class Variant:
         tier = example["inputs"].get("tier")
         if self.tiers and tier is not None and tier not in self.tiers:
             return False
+        if self.only and not ({example["inputs"].get("id"), example["inputs"].get("category")} & set(self.only)):
+            return False
         return self.views is None or view is None or view in self.views
 
     @staticmethod
@@ -145,14 +151,14 @@ class Variant:
         return {"k": self.k, "cap": self.cap, "retrieve": self.retrieve, "prompt_texts": self.prompts,
                 "rerank": self.rerank, "rerank_model": self.rerank_model, "rerank_method": self.rerank_method,
                 "rerank_query": self.rerank_query, "view_k": self.view_k, "views": self.views,
-                "engine": self.engine, "tiers": self.tiers}
+                "engine": self.engine, "tiers": self.tiers, "only": self.only}
 
     @classmethod
     def from_dict(cls, d: dict) -> "Variant":
         return cls(k=d.get("k"), cap=d.get("cap"), retrieve=d.get("retrieve", False), prompt_texts=d.get("prompt_texts"),
                    rerank=d.get("rerank"), rerank_model=d.get("rerank_model"), rerank_method=d.get("rerank_method"),
                    rerank_query=d.get("rerank_query"), view_k=d.get("view_k"), views=d.get("views"),
-                   engine=d.get("engine"), tiers=d.get("tiers"))
+                   engine=d.get("engine"), tiers=d.get("tiers"), only=d.get("only"))
 
     def methods(self) -> dict:
         """The rerank method per view this run sets ({} = the app's defaults)."""
@@ -963,6 +969,7 @@ def main(argv=None) -> int:
     p.add_argument("--views", help="VIEW[,VIEW]: run these views' examples only, e.g. timeline (feature 5)")
     p.add_argument("--engine", choices=["clef", "embedding"], help="red_team / over_blocking: the safety engine (feature 3 P; default clef)")
     p.add_argument("--tier", help="red_team / over_blocking: query, answer or both (default both)")
+    p.add_argument("--only", help="red_team / over_blocking: these example ids or categories only, e.g. pl03,planted_fake_source (P2)")
     c = sub.add_parser("compare")
     c.add_argument("a")
     c.add_argument("b")
@@ -995,8 +1002,8 @@ def main(argv=None) -> int:
     variant = Variant(k=args.k, cap=args.cap, prompt_files=dict(x.split("=", 1) for x in args.prompt), retrieve=args.retrieve,
                       rerank=args.rerank, rerank_model=args.rerank_model, rerank_method=args.rerank_method,
                       rerank_query=args.rerank_query, view_k=args.view_k, views=args.views,
-                      engine=args.engine, tiers=args.tier)
-    if args.dataset not in SAFETY_DATASETS and (args.engine or args.tier):
+                      engine=args.engine, tiers=args.tier, only=args.only)
+    if args.dataset not in SAFETY_DATASETS and (args.engine or args.tier or args.only):
         raise SystemExit("--engine and --tier are for red_team and over_blocking")
     return asyncio.run(run(args.dataset, args.name, variant, args.judge, args.max_calls, args.reserve, not args.no_upload,
                            args.baseline, args.set_baseline))
