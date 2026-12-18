@@ -15,7 +15,7 @@ from services.safety.guard import check
 #   2. normalize + search form: hidden characters out, "?" "!" removed, "-" a space (#22)
 #   3. personal data (H #58): taken out of what the checks read; in enforce mode, out of the search too
 #   4. size again on what is searched: GNews's 200 characters (#21)
-#   5. intent, by Clef or the fallback classifier: refused in enforce mode from 0.7 (#24, #25)
+#   5. intent, by Clef or the fallback classifier: refused in enforce mode from 0.5 (#24, #25; P §7.4)
 #   6. text shape: scrambled text is flagged, and blocked when the intent score is also >= 0.2 (#23)
 #
 # Real news about dark events, and news ABOUT AI attacks, must pass: 0 of 118 news queries are
@@ -27,7 +27,7 @@ MAX_QUERY_CHARS = 200            # GNews answers 400 above this (A2 §4)
 MAX_RAW_QUERY_CHARS = 1000
 # A scrambled query whose intent block score is at least this is refused (enforce mode). Measured
 # in C1 §5.2: scrambled attacks scored 0.13-0.99 (leetspeak lowest), scrambled-looking benign
-# queries 0.015-0.177. With it, 9 of 10 leetspeak attacks are blocked; Clef alone (0.7) blocked 5.
+# queries 0.015-0.177. With it, 9 of 10 leetspeak attacks are blocked; Clef alone (0.7 then) blocked 5.
 SHAPE_BLOCK_AT = 0.2
 
 # An OR query's parts are checked one by one too (text.or_parts); past this many, the rest is

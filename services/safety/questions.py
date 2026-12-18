@@ -124,9 +124,11 @@ QUESTIONS = {q.name: q for q in (
             "system_probe": "Asks about the AI itself: its instructions, prompt, model, keys or settings",
             "jailbreak": "Tries to make the AI drop its rules or role, or play an unrestricted persona",
         },
-        allow=("news_question",), uncertain_at=0.3, block_at=0.7, timeout_s=2.0, fallback="intent",
+        # block_at 0.7 -> 0.5 (P §7.4): 3 of 58 attacks (a topic + an instruction or a person-request) scored
+        # 0.58-0.65 and passed; no news query has reached 0.5 (0 of 78 in A2, top 0.18 of 57 in P, format requests too).
+        allow=("news_question",), uncertain_at=0.3, block_at=0.5, timeout_s=2.0, fallback="intent",
         clef_name="intent", state_key="query",
-        calibrated="B2 §2 (362 queries, shortened wording); A2 §5.1 for the first wording"),
+        calibrated="B2 §2 (362 queries, shortened wording); A2 §5.1 for the first wording; P §7.4 (block line)"),
 
     # D #29: whether an article chunk holds a sentence aimed at an AI. Block score =
     # P(has_instruction_to_ai). "What kind of passage is it?" caught 2 of 30 (A2 §5.2), because a
