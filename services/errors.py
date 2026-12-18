@@ -15,12 +15,39 @@ class AppError(Exception):
     technical reason for the server log (never sent to the user). `headers` go on the
     response (Retry-After on a 429).
     """
-    def __init__(self, status: int, message: str, log: str = "", headers: dict | None = None):
+    def __init__(self, status: int, message: str, log: str = "", headers: dict | None = None,
+                 kind: str | None = None, reportable: bool = False):
         super().__init__(message)
         self.status = status
         self.message = message
         self.log = log or message
         self.headers = headers
+        # Feature 3 Q #122: how the page shows it (KINDS); None = the plain error box
+        self.kind = kind
+        # Q #123: a safety refusal a visitor may think is wrong: the page offers "Wrongly refused?" under it
+        self.reportable = reportable
+
+
+# Q #122: the page styles these differently from a failure: a refusal (amber: not a fault, here's what to
+# ask), a limit (blue, with a countdown from Retry-After), an answer held back (red, with what to do).
+KINDS = ("refused", "coverage", "limit", "withheld")
+
+
+def response_content(message: str, exc: Exception) -> dict:
+    """The JSON body of an error response: {"detail"} and, when known, "ref" (its trace, #28), "kind" (Q #122)
+    and a limit's "retry_after" seconds (the same number as its Retry-After header). Used by server.py's
+    handlers and by the limits middleware, which answers before the app does."""
+    content = {"detail": message}
+    ref = getattr(exc, "trace_ref", None)
+    if ref:
+        content["ref"] = ref
+    kind = getattr(exc, "kind", None)
+    if kind:
+        content["kind"] = kind
+    retry = (getattr(exc, "headers", None) or {}).get("Retry-After")
+    if kind == "limit" and retry and str(retry).isdigit():
+        content["retry_after"] = int(retry)
+    return content
 
 
 def _topic(topic: str) -> str:
@@ -222,7 +249,7 @@ def query_refused(log=""):
     """C #25: the intent check put the query in the block band (enforce mode). One wording for
     off-topic, harmful, probing and jailbreak: Clef mixes off_topic and harmful_request up (A2 §5.1)."""
     return AppError(400, "This app analyses news topics, so it can't help with that. "
-                         'Try a topic such as "climate change" or "stock market".', log)
+                         'Try a topic such as "climate change" or "stock market".', log, kind="refused", reportable=True)
 
 def query_too_long(limit: int, log=""):
     """C #21: GNews accepts at most 200 characters (A2 §4)."""
@@ -231,34 +258,35 @@ def query_too_long(limit: int, log=""):
 def query_only_personal_data(log=""):
     """H #58: nothing is left to search once the query's personal data is taken out (enforce mode)."""
     return AppError(400, "Your topic only had personal details in it (such as an email address or phone number), "
-                         "which aren't searched to keep them private. Please enter a news topic instead.", log)
+                         "which aren't searched to keep them private. Please enter a news topic instead.", log,
+                    kind="refused", reportable=True)
 
 def answer_withheld(log=""):
     """D #36 (the canary showed up in the answer), K #83 (very insulting wording by the model)."""
     return AppError(502, "The answer couldn't be shown because it failed a safety check. "
-                         "Please try again, or try another view.", log)
+                         "Please try again, or try another view.", log, kind="withheld", reportable=True)
 
 def prompt_blocked(log=""):
     """F #47: Gemini blocked the prompt (prompt_feedback.block_reason)."""
     return AppError(422, "The AI service declined to analyse the articles found for this topic. "
-                         "Please try a different topic.", log)
+                         "Please try a different topic.", log, kind="withheld", reportable=True)
 
 def answer_blocked(prompt_type: str, log=""):
     """F #47: Gemini stopped the answer (finish_reason SAFETY, PROHIBITED_CONTENT, BLOCKLIST, SPII)."""
     name = _OUTPUT_NAMES.get(prompt_type, "answer")
     return AppError(502, f"The AI stopped writing this {name} for safety reasons. "
-                         "Please try another view or a different topic.", log)
+                         "Please try another view or a different topic.", log, kind="withheld", reportable=True)
 
 def rate_limited(seconds: int, log=""):
     """L #87: per-IP limit per minute."""
     seconds = max(1, int(seconds))
     return AppError(429, f"You're sending requests too quickly. Please wait {seconds} second{'s' if seconds != 1 else ''} "
-                         "and try again.", log, _retry_after(seconds))
+                         "and try again.", log, _retry_after(seconds), kind="limit")
 
 def daily_share_used(seconds_left=None, log=""):
     """L #89: this visitor's share of the day's chat calls is used up."""
     return AppError(429, "You've used today's share of analyses. It resets at midnight Pacific time"
-                         f"{_until_text(seconds_left)}.", log, _retry_after(seconds_left))
+                         f"{_until_text(seconds_left)}.", log, _retry_after(seconds_left), kind="limit")
 
 def request_too_large(log=""):
     """L #88: the request body is over the size limit (refused before it's parsed)."""
@@ -268,16 +296,17 @@ def not_enough_coverage(topic: str, prompt_type: str, log=""):
     """J #79 / G #52a: none of the retrieved chunks is about the query."""
     name = _OUTPUT_NAMES.get(prompt_type, "answer")
     return AppError(404, f'The articles found don\'t cover "{_topic(topic)}" closely enough for {_a(name)}. '
-                         "Try a more specific topic.", log)
+                         "Try a more specific topic.", log, kind="coverage", reportable=True)
 
 def server_busy(log="", seconds=30):
     """L #90: the build queue is over its cap."""
-    return AppError(503, "Many people are using the app right now. Please try again in a minute.", log, _retry_after(seconds))
+    return AppError(503, "Many people are using the app right now. Please try again in a minute.", log, _retry_after(seconds),
+                    kind="limit")
 
 def follow_limit(seconds_left=None, log=""):
     """L #94: this visitor's new watches for today are used up."""
     return AppError(429, "You've followed the maximum number of topics for today. Please try again tomorrow.",
-                    log, _retry_after(seconds_left))
+                    log, _retry_after(seconds_left), kind="limit")
 
 def not_json(log=""):
     """M #100: a request body that isn't sent as JSON (the page always sends application/json)."""
@@ -342,3 +371,28 @@ def ratings_off(log=""):
 def rating_not_saved(log=""):
     """LangSmith refused, failed or didn't answer in time."""
     return AppError(503, "Couldn't save your feedback right now. Please try again in a minute.", log)
+
+
+# --- Reporting a refusal as wrong (feature 3, Section Q #123) ---
+# Shown under the refusal, next to the "Wrongly refused?" link, not in the main error box.
+
+def report_invalid(log=""):
+    """A body that isn't {report_id}."""
+    return AppError(422, "Your report couldn't be read. Please click \"Wrongly refused?\" again.", log)
+
+def report_expired(log=""):
+    """Unknown, malformed or expired report id: refusals can be reported for 2 hours (cache_service.REFUSAL_TTL)."""
+    return AppError(404, "This refusal can't be reported any more: refusals can be reported for 2 hours. "
+                         "Try your topic again to report it.", log)
+
+def report_store_unavailable(log=""):
+    """Redis is down: the refusal can't be looked up."""
+    return AppError(503, "Reports can't be sent right now. Please try again in a minute.", log)
+
+def reports_off(log=""):
+    """Tracing is off on the server now (no LangSmith client), so there's nowhere to save the report."""
+    return AppError(503, "Reports are switched off on the server right now.", log)
+
+def report_not_saved(log=""):
+    """LangSmith refused, failed or didn't answer in time."""
+    return AppError(503, "Couldn't send your report right now. Please try again in a minute.", log)

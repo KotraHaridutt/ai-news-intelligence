@@ -607,6 +607,13 @@ def _record_failure(run, e: BaseException):
             e.trace_ref = ref        # server.py puts it in the error response (#28)
         except Exception:
             pass
+    # Feature 3 Q #123: a refusal the visitor may report as wrong keeps its trace's full key (only if the trace
+    # is really sent: feedback on a sampled-out trace is silently dropped), for server.py to save
+    if getattr(e, "reportable", False):
+        try:
+            e.report_trace = sent_trace()
+        except Exception:
+            pass
 
 
 # Called when a request's root span opens (feature 3 L: the limits middleware's events for a request it

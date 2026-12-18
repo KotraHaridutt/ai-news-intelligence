@@ -96,3 +96,55 @@ async def rate(answer_id: str, score: int, comment: str | None) -> dict:
           f"{' with a comment' if comment else ''}{', queued for review' if queued else ''}")
     observability.annotate(queued_for_review=queued)
     return {"saved": True, "score": score}
+
+
+# --- "Wrongly refused?" (feature 3, Section Q #123) ---
+# A safety refusal's error response carries a random report_id when its trace was sent to LangSmith
+# (server.refusal_report_id). One click puts feedback "wrongly_refused" = 1 on that trace and the trace
+# in the review queue (#115), so false alarms are reported by the people who hit them. Like a rating,
+# the page only ever holds the random id; the feedback id comes from it, so a second click overwrites.
+REFUSAL_KEY = "wrongly_refused"
+
+
+def _save_report(client, record: dict, report_id: str) -> bool:
+    """Blocking (runs in a thread). Saves the report; returns whether the trace was queued for review."""
+    project = observability.project_id(record.get("project"))
+    client.create_feedback(trace_id=record["trace_id"], key=REFUSAL_KEY, score=1,
+                           feedback_id=uuid.uuid5(_NAMESPACE, f"{report_id}:{REFUSAL_KEY}"), session_id=project,
+                           source_info={"kind": record.get("kind"), "status": record.get("status")},
+                           extend_trace_retention=False, stop_after_attempt=SAVE_ATTEMPTS)
+    try:
+        if not project or not record.get("trace_start"):
+            raise ValueError("the refusal's record has no project or start time")
+        client.add_runs_to_annotation_queue(observability.review_queue_id(), runs=[
+            {"run_id": record["trace_id"], "session_id": project, "start_time": record["trace_start"]}])
+        return True
+    except Exception as e:
+        print(f"[WARN] Refusal report saved, but its trace couldn't be added to the review queue: {type(e).__name__}: {e}")
+        return False
+
+
+async def report_refusal(report_id: str) -> dict:
+    """Raises AppError: 404 unknown or expired, 503 store / LangSmith / tracing off."""
+    if not cache_service.is_valid_id(report_id):
+        raise errors.report_expired("malformed report id")
+    try:
+        record = await cache_service.get_refusal(report_id)
+    except WatchStoreUnavailable as e:
+        raise errors.report_store_unavailable(str(e)) from e
+    if record is None or not record.get("trace_id"):
+        raise errors.report_expired("report id expired or unknown")
+    client = observability.client()
+    if client is None:
+        raise errors.reports_off(f"tracing is off: {observability.status.get('reason')}")
+    ref = record["trace_id"].replace("-", "")[-8:]
+    observability.annotate(reported_kind=record.get("kind"), reported_ref=ref)
+    try:
+        queued = await asyncio.wait_for(asyncio.to_thread(_save_report, client, record, report_id), SAVE_TIMEOUT_SECONDS)
+    except asyncio.TimeoutError as e:
+        raise errors.report_not_saved(f"LangSmith didn't answer in {SAVE_TIMEOUT_SECONDS}s") from e
+    except Exception as e:
+        raise errors.report_not_saved(f"create_feedback failed: {type(e).__name__}: {e}") from e
+    print(f"[INFO] REFUSAL REPORTED as wrong: {record.get('kind')} {ref}{', queued for review' if queued else ''}")
+    observability.annotate(queued_for_review=queued)
+    return {"saved": True}

@@ -80,6 +80,7 @@ _ROUTES = {
     "/api/contradictions": ("view", "chat"),
     "/api/follow": ("follow", "follows"),
     "/api/feedback": ("feedback", None),
+    "/api/feedback/refusal": ("feedback", None),       # Q #123: "Wrongly refused?", the ratings' bucket
 }
 _DAILY = {"chat": lambda: DAILY_CHAT_SHARE, "follows": lambda: FOLLOWS_PER_DAY}
 _BODY_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
@@ -299,7 +300,9 @@ def status() -> str:
 async def send_error(error: errors.AppError, scope, receive, send, extra_headers: dict | None = None):
     print(f"[WARN] {scope.get('path')} -> {error.status}: {error.log}")
     headers = {**(extra_headers or {}), **(error.headers or {})}
-    await JSONResponse(status_code=error.status, content={"detail": error.message}, headers=headers)(scope, receive, send)
+    # The same body as the app's handler (kind, retry_after: Q #122); no trace yet, so no ref and no report link
+    await JSONResponse(status_code=error.status, content=errors.response_content(error.message, error),
+                       headers=headers)(scope, receive, send)
 
 
 async def _read_body(receive, limit: int) -> tuple[list[dict] | None, int]:

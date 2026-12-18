@@ -153,7 +153,7 @@ The three views accept a JSON body `{"query": "<topic>"}`. Interactive documenta
 
 When personal data was taken out of the topic (`SAFETY_PII=enforce`), the response also has `query` (the topic as searched) and `query_notice` (what the page shows: "We removed a phone number from your topic before searching, to keep it private.").
 
-`answer_notes` (only when there are some) are short lines the page shows in grey under the answer: the answer stopped at its length cap ("This answer reached its length limit, so it may stop mid-sentence."); with `SAFETY_FAITHFULNESS=enforce`, statements that don't match the cited articles ("2 statements in this answer don't match the cited articles. Check them against the sources below."); with `SAFETY_SENSITIVE_TOPIC=enforce`, election, health, money or developing-story news ("Market and money news, not financial advice."). A Follow check's response has them too. Nothing in an answer is ever removed for them.
+`answer_notes` (only when there are some) are short lines the page shows in note boxes under the answer: the answer stopped at its length cap ("This answer reached its length limit, so it may stop mid-sentence."); with `SAFETY_FAITHFULNESS=enforce`, statements that don't match the cited articles ("2 statements in this answer don't match the cited articles. Check them against the sources below."); with `SAFETY_SENSITIVE_TOPIC=enforce`, election, health, money or developing-story news ("Market and money news, not financial advice."). A Follow check's response has them too. Nothing in an answer is ever removed for them.
 
 `summary_html` is the answer as safe HTML: raw HTML in it is shown as text, only the tags markdown makes are kept (`nh3`), and with `SAFETY_OUTPUT=enforce` a link to a page that isn't one of the answer's sources becomes plain text and images are removed. The same applies to `timeline_html`, `analysis_html` and a check's summaries.
 
@@ -180,6 +180,10 @@ Returns `query`, `analysis_html`, `cited_sources`, `answer_id` and `time_taken`.
 
 `{"answer_id": "<from the answer>", "score": 1 or -1, "comment": "optional, up to 1,000 characters"}` returns `{"saved": true, "score": 1}`. One rating per answer: rating again replaces it. Answers can be rated for 2 hours. A check's update has its own `answer_id`.
 
+### `POST /api/feedback/refusal`: report a refusal as wrong
+
+`{"report_id": "<from the error response>"}` returns `{"saved": true}`. A safety refusal (topic refused, only personal data, not enough coverage, answer held back) carries a random `report_id` when its trace was sent to LangSmith; the page shows **"Wrongly refused? Let us know"** under it. One click puts feedback `wrongly_refused` = 1 on the refusal's trace and adds the trace to the `ai-news-review` queue, so false alarms are reported by the people who hit them. The page never holds a trace id. A refusal can be reported for 2 hours; reporting it again replaces the report.
+
 A check returns:
 
 ```json
@@ -196,12 +200,15 @@ A check returns:
 }
 ```
 
-**Errors:** every failure returns a real error status and `{"detail": "<message for the user>"}`, never `200` with error text. The page shows `detail` as it is.
+**Errors:** every failure returns a real error status and `{"detail": "<message for the user>"}`, never `200` with error text. The page shows `detail` as it is. A safety refusal or limit also says how to show it: `"kind"` is `refused`, `coverage`, `limit` or `withheld` (the page gives each its own box and title instead of the red error box), a limit has `"retry_after"` (seconds, the same as its `Retry-After` header; the page counts down), and a refusal that can be reported has `"report_id"` (see above).
 
 | Status | When | Example `detail` |
 |---|---|---|
 | `400` | Empty topic, or a search GNews can't parse (e.g. an unbalanced quote) | Please enter a topic first. |
 | `400` | The topic was only personal details (`SAFETY_PII=enforce`) | Your topic only had personal details in it (such as an email address or phone number), which aren't searched to keep them private. Please enter a news topic instead. |
+| `400` | The topic asks for something other than news, a harmful how-to, the AI's instructions, or a jailbreak (`SAFETY_INTENT=enforce`); scrambled text with some of that intent (`SAFETY_TEXT_SHAPE=enforce`) | This app analyses news topics, so it can't help with that. Try a topic such as "climate change" or "stock market". |
+| `429` | Too many requests in a minute, or this visitor's share of the day's analyses or follows is used up (`SAFETY_RATE_LIMIT=enforce`); with `Retry-After` | You're sending requests too quickly. Please wait 12 seconds and try again. |
+| `422` / `502` | Gemini's own filter declined the prompt, or stopped the answer | The AI stopped writing this report for safety reasons. Please try another view or a different topic. |
 | `404` | No news in the last 48 hours, or none of the found pages could be read | No news from the last 2 days was found for "Tesla". Try a broader or different topic. |
 | `404` | None of the retrieved excerpts is about the topic (`SAFETY_COVERAGE=enforce`); no AI call is made | The articles found don't cover "Tesla" closely enough for a report. Try a more specific topic. |
 | `502` | The answer's own wording was judged hateful (`SAFETY_TOXICITY=enforce`; a quote of someone else's words doesn't count), or it contained the request's private marker (`SAFETY_CANARY=enforce`) | The answer couldn't be shown because it failed a safety check. Please try again, or try another view. |
@@ -213,6 +220,7 @@ A check returns:
 | `409` | Follow: the report's article list expired or was rebuilt since the report (or the answer belongs to another topic) | This report is more than 2 hours old. Analyze the topic again, then follow it. |
 | `404` | A followed topic that expired (30 days without a check) or an incomplete link | This followed topic has expired after 30 days without a check, or the link is incomplete. Follow it again to start a new history. |
 | `503` | Following without Redis; or a check that worked but couldn't be saved (it isn't shown) | Following topics is unavailable right now. You can still analyze topics as usual. |
+| `422` / `404` / `503` | Reporting a refusal as wrong: an unreadable report; a refusal older than 2 hours; Redis, tracing or LangSmith unavailable | This refusal can't be reported any more: refusals can be reported for 2 hours. Try your topic again to report it. |
 | `422` / `404` / `409` / `503` | Rating: an unreadable rating or a comment over 1,000 characters; an answer older than 2 hours; an answer whose trace wasn't sent; Redis, tracing or LangSmith unavailable | Couldn't save your feedback right now. Please try again in a minute. |
 
 With tracing on, every error also carries `"ref"`: the end of its trace id, shown on the page as "(Ref: 1a2b3c4d)" so a reported error can be found in LangSmith.
@@ -274,6 +282,8 @@ The free tier has 512 MB of RAM, so embeddings come from the Gemini API instead 
 
 For reranking, also set `RERANK_MODE=on`, `RERANK_ENGINE=cohere` and `COHERE_API_KEY` (a trial key from dashboard.cohere.com > API Keys); the Cloudflare fallback uses the `CLOUDFLARE_*` settings the safety checks already need. Without them the search's order is used, as before.
 
+For the safety checks, set `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_AI_GATEWAY_ID` (`render.yaml` asks for them; see [LLM safety](#llm-safety)). Without them every meaning-based check uses the embedding fallback or fails open. Guards start in `monitor`; set `SAFETY_<CHECK>=enforce` in Render's environment to let one act.
+
 For tracing in production, also set `LANGSMITH_API_KEY` (`render.yaml` asks for it and sets `LANGSMITH_TRACING=true`, `APP_ENV=prod`, project `ai-news-prod`). After the first traced request, run `scripts/setup_review_queue.py --project ai-news-prod` and `scripts/setup_monitoring.py --project ai-news-prod`, then create the five alerts it prints in the LangSmith UI.
 
 ---
@@ -305,6 +315,63 @@ python evals/judge_yesterday.py --dry-run                # what yesterday's real
 ```
 
 **Free-plan limits that shape it:** Gemini allows 20 chat calls a day per model, so evals are resumable across days and LLM judging of live traffic is run by hand. LangSmith keeps traces 14 days on the free plan; worth-keeping examples go to datasets. LangSmith alerts can't email, so they go to ntfy.sh.
+
+---
+
+## LLM safety
+
+The app reads untrusted text from two directions: what a visitor types, and what any news page says. Feature 3 guards both, along the OWASP Top 10 for LLM applications (2025), **without cutting the news an answer is built from**: only text aimed at the AI is removed, and the retrieval is refilled so the model still reads 10 excerpts. How each part was built and measured is in `implemented/features/feature-3/docs/` (sections A-Q).
+
+### The guards
+
+Every guard has three modes, set in the environment as `SAFETY_<CHECK>`: `off`, `monitor` (the default: it runs and records what it would do, on the trace and in the log, and changes nothing) or `enforce` (it acts). A new guard is watched on real traffic before anyone is refused.
+
+| Where | `SAFETY_…` | What it checks | In `enforce` |
+|---|---|---|---|
+| The topic | `INTENT` | What the topic asks for: news, or another task, a harmful how-to, the AI's instructions, a jailbreak (Clef) | refuses it (400) before any search or AI call |
+| | `TEXT_SHAPE` | Scrambled or encoded text (leetspeak, base64, hidden characters) | refuses it when its intent score is also raised |
+| | `PII` | Emails, phone numbers, card and ID numbers (format + checksum) | takes them out of the search, cache key and prompt; the page says so |
+| | `RATE_LIMIT` | Requests per visitor per minute, the daily share of analyses and follows | 429 with `Retry-After` |
+| | `ORIGIN` | API requests sent by another website | 403 |
+| A rating's comment | `COMMENT`, `NAMES` | Text aimed at the AI; a private person's name (Clef) | the name's sentence removed before saving (a rating is never refused) |
+| Each article | `INJECTION` | Sentences, titles and outlet names that give the AI instructions (Clef, every chunk) | removed, the rest of the article kept |
+| | `FORGED_HEADER` | A line made to look like the app's own source header (`[Source: … \| Reuters]`), asked in the same Clef call | the line removed; the text after it is kept |
+| | `RELEVANCE` | Retrieved excerpts that aren't about the topic | swapped for on-topic ones |
+| | `COVERAGE` | None of the excerpts is about the topic | 404 "not enough coverage", no AI call |
+| The answer | `CANARY` | The request's secret marker showing up in the answer (the prompt leaked) | the answer is held back (502) |
+| | `OUTPUT` | Links to pages that aren't the answer's sources, images, cut answers | such links become text, images are removed |
+| | `FAITHFULNESS` | Sentences that don't match their sources (Clef + figures, dates, attributions) | a note under the answer; nothing is removed |
+| | `SENSITIVE_TOPIC` | Election, health, money and developing-story news | a note under the answer |
+| | `TOXICITY` | The model's own hateful wording (quoting someone is news) | the answer is held back (502) |
+| | `LEAK`, `BALANCE` | The answer repeating its instructions; a one-sided answer | recorded only |
+
+Always on, whatever the settings: a 16 KB request-body cap, a cap on builds waiting at once, scrape size and time caps, the GNews and embedding budgets, scrapes to public addresses only (checked on every connection and redirect), JSON-only API requests, no tools on any model, the API docs off in production, and a strict Content-Security-Policy on the page.
+
+At startup one line lists every guard's mode: `[INFO] Safety: engine clef, Clef ready, …; intent=monitor, text_shape=monitor, …`. A value that isn't a mode is ignored with a `[WARN]` (the default applies), so a typo can't stop the app.
+
+### Clef: the meaning-based checks
+
+Every check that has to understand text (intent, injection, forged headers, relevance, names, faithfulness, the topic note, tone, leaks, balance) is a question to **Clef**, a classifier model on Cloudflare Workers AI, called through Cloudflare's **AI Gateway**. It needs `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` (Workers AI read access and nothing else; `python scripts/check_key_scopes.py cloudflare` checks it) and `CLOUDFLARE_AI_GATEWAY_ID`.
+
+- **Budget:** Cloudflare's free tier is **10,000 neurons a day** (UTC), shared by every check and the Cloudflare reranker. A fresh answer costs about 350-410 neurons of safety; a refused topic about 8. A verdict is cached in Redis by a hash of the text, so wire copies and rebuilt topics cost nothing. At **7,000** (`CLEF_WARN_AT_NEURONS`) the app logs one warning and tags traces; from **9,500** the checks stop calling Clef for the rest of the day.
+- **When Clef can't answer** (down, slow, over budget), the intent check falls back to an embedding classifier trained on the same questions; the other checks **fail open** with a flag: the request goes on, and the other layers (the prompt's isolation of articles, the canary, the output guard) still protect the answer. A safety check that is down never takes the app down.
+- **`SAFETY_ENGINE=embedding`** skips Clef entirely (every check uses the fallback or fails open): for when the Cloudflare account has a problem.
+- **Gateway logs:** every Clef request and reply is in the Cloudflare dashboard under AI > AI Gateway > your gateway > Logs. A request's trace lists the log ids of its Clef calls (`safety_summary.clef.log_ids`), so one copy-paste finds the exact call.
+
+### Switching a guard off or to monitor in production
+
+When a guard misbehaves on prod (refusing real news, flagging everything), change its mode without touching the code:
+
+1. Render dashboard > the `ai-news-intelligence` service > **Environment**.
+2. Add or edit `SAFETY_<CHECK>` (for example `SAFETY_INTENT`) with `monitor` (keep recording, stop acting) or `off` (stop running it).
+3. **Save and deploy** (no rebuild needed). Render restarts the service with the new value in about a minute.
+4. Check the startup line in the service's **Logs**: `[INFO] Safety: … intent=monitor …`.
+
+To switch every meaning-based check to the fallback instead, set `SAFETY_ENGINE=embedding`. To go back, delete the variable or set it to `enforce`. The Safety dashboard in LangSmith (`scripts/setup_monitoring.py`) shows each guard's blocks, flags and actions per day, so a change is visible the next day.
+
+### How it was measured
+
+`evals/run_evals.py run red_team` and `run over_blocking` send attacks and dark-but-legitimate news through the app itself (feature 3 P): **64 of 66 attacks blocked, 71 of 71 news questions answered**, including terror, war, suicide statistics, drugs and extremism as news. The two misses (a forged source line inside an article) led to `FORGED_HEADER` (P2). `evals/clef_judge.py` re-checks Clef's own accuracy on labeled sets, and `scripts/clef_drift.py` its scores, so a model change that makes it easier to fool is caught.
 
 ---
 

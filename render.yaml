@@ -19,6 +19,15 @@ services:
         value: ai-news-prod
       - key: APP_ENV
         value: prod
+      # LLM safety (feature 3, README "LLM safety"): Clef through Cloudflare's AI Gateway. The token needs
+      # Workers AI read access only. Guards default to monitor: set SAFETY_<CHECK>=enforce (or off) in the
+      # dashboard's Environment page, no code change; SAFETY_ENGINE=embedding skips Clef.
+      - key: CLOUDFLARE_ACCOUNT_ID
+        sync: false
+      - key: CLOUDFLARE_API_TOKEN
+        sync: false
+      - key: CLOUDFLARE_AI_GATEWAY_ID
+        sync: false
       # Reranking (feature 4): RERANK_MODE off|on, RERANK_ENGINE cloudflare|cohere, set in the dashboard.
       # COHERE_API_KEY only if Cohere is used on Render (trial key: evaluation use, 10 calls/min, 1,000/month).
       - key: RERANK_MODE

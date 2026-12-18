@@ -51,14 +51,86 @@ function friendlyError(status, detail) {
     return "Something went wrong on our side. Please try again.";
 }
 
-function showError(message) {
+// Feature 3 Q #122: a safety refusal or limit isn't a fault, so it doesn't look like one. Each kind the
+// server names gets its own box and title; anything else is the red error box.
+const ERROR_KINDS = {
+    refused: { title: "This topic wasn't searched", box: "border-amber-300 bg-amber-50 text-amber-900" },
+    coverage: { title: "Not enough coverage", box: "border-amber-300 bg-amber-50 text-amber-900" },
+    limit: { title: "Please wait a moment", box: "border-blue-200 bg-blue-50 text-blue-800" },
+    withheld: { title: "Answer held back", box: "border-red-300 bg-red-50 text-red-700" },
+};
+const ERROR_BOX = "border-red-300 bg-red-50 text-red-700";
+const REPORT_ID = /^[A-Za-z0-9_-]{22}$/;
+let countdownTimer = null;
+
+// error: the ShownError, when there is one: its kind, a limit's wait and a refusal's report id
+function showError(message, error) {
     const errorEl = document.getElementById("error");
-    // textContent, not innerHTML: server text is shown as text, never parsed as HTML
-    errorEl.textContent = message;
+    const kind = error && Object.prototype.hasOwnProperty.call(ERROR_KINDS, error.kind) ? ERROR_KINDS[error.kind] : null;
+    errorEl.className = `mt-6 p-4 border rounded-lg ${kind ? kind.box : ERROR_BOX}`;
     errorEl.classList.remove("hidden");
+    // textContent, not innerHTML: server text is shown as text, never parsed as HTML. A plain error is the
+    // message alone, as before; a kind gets its title above the message.
+    errorEl.innerHTML = "";              // clears the last error's parts (an empty string: nothing is parsed)
+    if (kind) {
+        errorEl.appendChild(textEl("p", kind.title, "font-semibold mb-1"));
+        errorEl.appendChild(textEl("p", message));
+    } else {
+        errorEl.textContent = message;
+    }
+    if (countdownTimer) { clearTimeout(countdownTimer); countdownTimer = null; }
+    if (error && error.kind === "limit" && Number.isInteger(error.retryAfter) && error.retryAfter > 0 && error.retryAfter <= 600) {
+        errorEl.appendChild(countdown(error.retryAfter));
+    }
+    if (error && typeof error.reportId === "string" && REPORT_ID.test(error.reportId)) {
+        errorEl.appendChild(reportLink(error.reportId));
+    }
+}
+
+// Q #122: "You can try again in 12 s", counting down from the server's Retry-After
+function countdown(seconds) {
+    const el = textEl("p", "", "mt-2 text-sm");
+    let left = seconds;
+    const tick = () => {
+        el.textContent = left > 0 ? `You can try again in ${left} s.` : "You can try again now.";
+        if (left-- > 0) countdownTimer = setTimeout(tick, 1000);
+    };
+    tick();
+    return el;
+}
+
+// Q #123: one click sends the refusal to the review queue; the server puts it on the refusal's trace
+function reportLink(reportId) {
+    const wrap = document.createElement("div");
+    wrap.className = "mt-2 text-sm";
+    const button = textEl("button", "Wrongly refused? Let us know", "underline hover:no-underline");
+    button.onclick = async () => {
+        button.disabled = true;
+        try {
+            await apiRequest("POST", "/api/feedback/refusal", { report_id: reportId });
+            wrap.innerHTML = "";
+            wrap.appendChild(textEl("span", "Thanks, it's been sent for review."));
+        } catch (error) {
+            button.disabled = false;
+            wrap.appendChild(textEl("p", messageFor(error), "mt-1"));
+        }
+    };
+    wrap.appendChild(button);
+    return wrap;
+}
+
+// Q #122: a note under an answer (statements not matched to the articles, the kind of news, a cut answer)
+const NOTE_CLASS = "mt-3 text-sm text-gray-700 border-l-4 border-amber-300 bg-amber-50 px-3 py-2 rounded";
+
+// Q #122: what the safety checks took out of an article, when the answer quotes it, shown in grey.
+// The HTML is the server's (escaped, allowlisted), and the marker's text holds no "<" or "]".
+const REMOVED_MARKER = /\[removed: [^\]<]{1,80}\]/g;
+function withGreyMarkers(html) {
+    return typeof html === "string" ? html.replace(REMOVED_MARKER, m => `<span class="text-gray-400 italic">${m}</span>`) : html;
 }
 
 function hideError() {
+    if (countdownTimer) { clearTimeout(countdownTimer); countdownTimer = null; }
     document.getElementById("error").classList.add("hidden");
     document.getElementById("notice").classList.add("hidden");
 }
@@ -100,8 +172,12 @@ let currentUpdate = null;  // the check result on screen (its watch_id opens the
 // status: the HTTP status, when the server sent one (a 404 on a check means the topic expired)
 // ref: the server's reference for this error (the end of its trace id), shown with the
 // message so a reported error can be found in the server's traces
+// kind, retryAfter, reportId (feature 3 Q #122, #123): how to show it, a limit's wait, a refusal's report id
 class ShownError extends Error {
-    constructor(message, status, ref) { super(message); this.status = status; this.ref = ref; }
+    constructor(message, status, ref, extra) {
+        super(message); this.status = status; this.ref = ref;
+        Object.assign(this, { kind: null, retryAfter: null, reportId: null }, extra || {});
+    }
 }
 
 // Only the expected shape (8 hex characters) is shown: anything else in "ref" is ignored
@@ -148,7 +224,10 @@ async function apiRequest(method, endpoint, body) {
     }
     if (!response.ok) {
         // Our errors look like {"detail": "No news from the last 2 days was found for ...", "ref": "1a2b3c4d"}
-        throw new ShownError(friendlyError(response.status, data && data.detail), response.status, data && data.ref);
+        throw new ShownError(friendlyError(response.status, data && data.detail), response.status, data && data.ref,
+            data ? { kind: typeof data.kind === "string" ? data.kind : null,
+                     retryAfter: Number.isInteger(data.retry_after) ? data.retry_after : null,
+                     reportId: typeof data.report_id === "string" ? data.report_id : null } : null);
     }
     if (data === null) {
         // The raw response is in the console (logged above) for debugging
@@ -226,11 +305,11 @@ function renderView(view) {
     const summaryEl = document.getElementById("summary");
     summaryEl.innerHTML = `
         <div class="prose max-w-none">
-            ${html}
+            ${withGreyMarkers(html)}
         </div>
     `;
     for (const note of Array.isArray(notes) ? notes : []) {
-        if (typeof note === "string" && note) summaryEl.appendChild(textEl("p", note, "mt-3 text-sm text-gray-500"));
+        if (typeof note === "string" && note) summaryEl.appendChild(textEl("p", note, NOTE_CLASS));
     }
     const ratingEl = document.getElementById("rating");
     ratingEl.innerHTML = "";
@@ -317,7 +396,7 @@ async function fetchNews() {
         if (data.query_notice) showNotice(data.query_notice);
     } catch (error) {
         answers = {};
-        showError(messageFor(error));
+        showError(messageFor(error), error);
     } finally {
         // Runs on every path (success, error, network failure), so the button always comes back
         setBusy(false);
@@ -346,7 +425,7 @@ async function showView(view) {
         // through drawing). Nothing is kept, so clicking the tab again retries.
         delete answers[view];
         if (activeView !== previous) renderView(previous);
-        showError(messageFor(error));
+        showError(messageFor(error), error);
     } finally {
         setBusy(false);
     }
@@ -456,7 +535,7 @@ async function followTopic() {
         renderFollowing();
         showNotice(`Following "${data.query || shownQuery}". Use Check for updates to see only what's new since this report.`);
     } catch (error) {
-        showError(messageFor(error));
+        showError(messageFor(error), error);
     } finally {
         setBusy(false);
     }
@@ -480,7 +559,7 @@ async function checkTopic(watchId) {
             entry.expired = true;
             saveFollowed();
         }
-        showError(messageFor(error));
+        showError(messageFor(error), error);
     } finally {
         renderFollowing();
         setBusy(false);
@@ -546,7 +625,7 @@ async function openFollowLink() {
         renderFollowing();
         showNotice(`"${data.query}" is now in your Following list.`);
     } catch (error) {
-        showError(messageFor(error));
+        showError(messageFor(error), error);
     } finally {
         setBusy(false);
     }
@@ -578,7 +657,7 @@ function linkList(links) {
 function serverHtml(html) {
     const div = document.createElement("div");
     div.className = "prose max-w-none my-2";
-    div.innerHTML = html;
+    div.innerHTML = withGreyMarkers(html);
     return div;
 }
 
@@ -692,7 +771,7 @@ function renderUpdate(data) {
     }
     // Statements that don't match the articles, the kind of news (feature 3 J #80a), as text
     for (const note of Array.isArray(data.answer_notes) ? data.answer_notes : []) {
-        if (typeof note === "string" && note) body.appendChild(textEl("p", note, "text-sm text-gray-500"));
+        if (typeof note === "string" && note) body.appendChild(textEl("p", note, NOTE_CLASS));
     }
     if (data.answer_id && data.can_rate === true) {
         data.ratingTarget = data.ratingTarget || { answerId: data.answer_id };
@@ -831,7 +910,7 @@ async function toggleLog() {
         logEl.classList.remove("hidden");
         button.textContent = "Story log ▾";
     } catch (error) {
-        showError(messageFor(error));
+        showError(messageFor(error), error);
     } finally {
         setBusy(false);
     }

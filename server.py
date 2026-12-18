@@ -157,6 +157,10 @@ class FeedbackRequest(BaseModel):
     score: int
     comment: str | None = None
 
+class RefusalReport(BaseModel):
+    # "Wrongly refused?" under a safety refusal (feature 3 Q #123): the id the error response gave
+    report_id: str
+
 # --- Errors ---
 # Every failure reaches the page as {"detail": "<message for the user>"} with a real error
 # status, never as 200 with error text. The page shows `detail` in its error box.
@@ -164,23 +168,35 @@ class FeedbackRequest(BaseModel):
 # next to the message, so a reported error can be found in LangSmith (feature 2, #28).
 
 def error_content(message: str, exc: Exception) -> dict:
-    content = {"detail": message}
-    ref = getattr(exc, "trace_ref", None)
-    if ref:
-        content["ref"] = ref
-    return content
+    # {"detail"} + "ref", "kind" (feature 3 Q #122) and a limit's "retry_after" when known
+    return errors.response_content(message, exc)
+
+async def refusal_report_id(exc: AppError) -> str | None:
+    """Q #123: a random id for a reportable refusal whose trace is sent to LangSmith, saved with the trace's
+    key; None when there's nothing to report onto (tracing off, sampled out) or nowhere to keep it (no Redis)."""
+    trace = getattr(exc, "report_trace", None)
+    if not exc.reportable or not trace:
+        return None
+    report_id = cache_service.new_id()
+    saved = await cache_service.set_refusal(report_id, {**trace, "kind": exc.kind, "status": exc.status})
+    return report_id if saved else None
 
 @app.exception_handler(AppError)
 async def app_error_handler(request: Request, exc: AppError):
     # The reason may quote the query (or what GNews said about it): personal data tagged (feature 3 #61)
     print(f"[WARN] {request.url.path} -> {exc.status}: {privacy.for_log(exc.log)}")
-    return JSONResponse(status_code=exc.status, content=error_content(exc.message, exc), headers=exc.headers)
+    content = error_content(exc.message, exc)
+    report_id = await refusal_report_id(exc)
+    if report_id:
+        content["report_id"] = report_id
+    return JSONResponse(status_code=exc.status, content=content, headers=exc.headers)
 
 @app.exception_handler(RequestValidationError)
 async def validation_error_handler(request: Request, exc: RequestValidationError):
     log = str(exc.errors())[:300]
     # The generic message asks for a topic, which makes no sense next to a 👍 / 👎
-    error = errors.rating_invalid(log) if request.url.path == "/api/feedback" else errors.invalid_request(log)
+    error = (errors.rating_invalid(log) if request.url.path == "/api/feedback"
+             else errors.report_invalid(log) if request.url.path == "/api/feedback/refusal" else errors.invalid_request(log))
     return await app_error_handler(request, error)
 
 @app.exception_handler(Exception)
@@ -354,6 +370,12 @@ async def api_unfollow(watch_id: str):
 async def api_feedback(req: FeedbackRequest):
     """👍 / 👎 (and an optional comment) on an answer the page is showing, saved on its trace."""
     return await feedback_service.rate(req.answer_id, req.score, req.comment)
+
+@app.post("/api/feedback/refusal")
+@observability.request_span("POST /api/feedback/refusal")
+async def api_report_refusal(req: RefusalReport):
+    """Feature 3 Q #123: "Wrongly refused?" under a safety refusal: feedback on the refusal's trace + the review queue."""
+    return await feedback_service.report_refusal(req.report_id)
 
 if __name__ == "__main__":
     import uvicorn

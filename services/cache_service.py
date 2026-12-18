@@ -94,6 +94,10 @@ def since_key(normalized_query: str, from_hour: str) -> str:
 def answer_key(answer_id: str) -> str:
     return f"{KEY_VERSION}:answer:{answer_id}"
 
+def refusal_key(report_id: str) -> str:
+    """A refusal a visitor may report as wrong (feature 3 Q #123)."""
+    return f"{KEY_VERSION}:refusal:{report_id}"
+
 def watch_key(watch_id: str) -> str:
     return f"{KEY_VERSION}:watch:{watch_id}"
 
@@ -230,6 +234,31 @@ async def get_answers(answer_ids: list[str], strict: bool = False) -> dict[str, 
         except ValueError as e:
             print(f"[WARN] Corrupt answer record {answer_id}: {e}")
     return records
+
+
+# --- Refusals a visitor may report as wrong (feature 3, Section Q #123) ---
+# {"trace_id", "project", "trace_start", "kind", "status"}: which trace refused, so the report goes on it.
+# The page only ever holds the random report id. Kept as long as an answer can be rated.
+REFUSAL_TTL = 2 * 60 * 60
+
+async def set_refusal(report_id: str, record: dict) -> bool:
+    """Returns whether the record was saved (no Redis: the page then shows no report link)."""
+    return await _mset_with_ttl([(refusal_key(report_id), json.dumps(record))], REFUSAL_TTL)
+
+async def get_refusal(report_id: str) -> dict | None:
+    """The record, or None when it's unknown or expired. Raises WatchStoreUnavailable when Redis is down,
+    so an outage isn't reported to the visitor as an expired refusal."""
+    if not is_valid_id(report_id):
+        return None
+    values = await _watch_call("refusal read", lambda c: c.mget([refusal_key(report_id)]))
+    raw = values[0] if values else None
+    if raw is None:
+        return None
+    try:
+        return json.loads(raw)
+    except ValueError as e:
+        print(f"[WARN] Corrupt refusal record {report_id}: {e}")
+        return None
 
 
 # --- Followed topics (feature 1) ---
