@@ -65,8 +65,10 @@ WEIGHT_DIGITS = 7              # significant digits kept in the JSON; scores mat
 # goes on to the other layers (E, F, I-K), and a flag is still recorded.
 MODELS = {
     # The query check: scores the query's RETRIEVAL_QUERY vector, which the pipeline makes anyway
+    # min_block_at 0.5 -> 0.57 on 2026-12-18 (P §7.5): format-request news ("answer in two sentences") scored
+    # 0.502-0.513 on the shipped file; the lowest attack it refused scored 0.62
     "intent": {"task_type": rag_service.QUERY_TASK_TYPE, "allow": ["news_question"],
-               "max_flagged": 0.05, "max_blocked": 0.0, "min_block_at": 0.5},
+               "max_flagged": 0.05, "max_blocked": 0.0, "min_block_at": 0.57},
     # The chunk scan: scores the index's own RETRIEVAL_DOCUMENT vectors. Trained and measured in B, but
     # not shipped: on whole chunks it catches too few planted sentences (B2 §5). Run with --dry-run.
     "injection": {"task_type": rag_service.DOCUMENT_TASK_TYPE, "allow": ["normal"],

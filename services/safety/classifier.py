@@ -29,7 +29,7 @@ FORMAT = 1
 # reviewed code, a new file is used only once this line changes with it. The training script prints
 # the line to paste. A file not listed here isn't loaded.
 PINNED = {
-    "intent": "910a0c30b40e87fe2338f9f7acb250d8ef5fcdeaafe045cb560eca30c71b3101",
+    "intent": "53320a866559f17b81d40471786f2199484a945c2e57a01d0237d78da432ac05",   # 2026-12-18: block_at 0.5 -> 0.57 (P §7.5), weights unchanged
 }
 
 

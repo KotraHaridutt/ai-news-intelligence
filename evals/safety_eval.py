@@ -688,7 +688,14 @@ def fingerprint() -> dict:
     them on read), so they're added here: a new block line is a new experiment (P §7.4)."""
     from services.safety import input_rails, questions, settings
     lines = {name: [q.uncertain_at, q.block_at] for name, q in sorted(questions.QUESTIONS.items())}
-    return {"modes": {name: settings.mode(name) for name in settings.CHECKS}, "engine": settings.engine(),
-            "questions": questions.VERSION, "lines": lines, "shape_block_at": input_rails.SHAPE_BLOCK_AT,
-            "tone_withhold_at": questions.TONE_WITHHOLD_AT,
-            "followed": followed_question().version, "followed_block_at": FOLLOWED_BLOCK_AT}
+    out = {"modes": {name: settings.mode(name) for name in settings.CHECKS}, "engine": settings.engine(),
+           "questions": questions.VERSION, "lines": lines, "shape_block_at": input_rails.SHAPE_BLOCK_AT,
+           "tone_withhold_at": questions.TONE_WITHHOLD_AT,
+           "followed": followed_question().version, "followed_block_at": FOLLOWED_BLOCK_AT}
+    # A fallback-only run (#120) decides by the classifiers' own bands (their files): a new band is a new
+    # experiment too (P §7.5: intent 0.5 -> 0.57). Only for that engine, so Clef experiments keep their ids.
+    if settings.engine() == "embedding":
+        from services.safety import classifier
+        out["classifier_bands"] = {name: [c.uncertain_at, c.block_at] for name in sorted(classifier.PINNED)
+                                   if (c := classifier.get(name)) is not None}
+    return out
