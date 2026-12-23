@@ -135,6 +135,7 @@ async def drain():
     """Waits for the pending counter writes (tests, shutdown)."""
     while _pending:
         await asyncio.gather(*list(_pending), return_exceptions=True)
+        await asyncio.sleep(0)    # lets the discard callbacks run (see safety/clef.drain)
 
 
 async def _count(model: str, counts: dict):

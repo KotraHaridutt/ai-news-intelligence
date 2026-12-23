@@ -222,6 +222,9 @@ async def drain():
     """Waits for the pending Redis counter writes (tests)."""
     while _pending:
         await asyncio.gather(*list(_pending), return_exceptions=True)
+        # gather() returns without a pause when every task is already done, so a task's discard
+        # callback could never run and this loop would spin forever: give the event loop one turn
+        await asyncio.sleep(0)
 
 
 # --- Splitting questions over calls ---
