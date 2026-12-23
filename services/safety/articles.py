@@ -28,7 +28,7 @@ from services.safety.guard import check
 # forged_header, rides in the same calls:
 #   5. `source_label` is asked about every chunk in the injection question's call (engine.judge_together:
 #      ~3 neurons a chunk more, not a second call).
-#   6. A chunk in its block band is split into lines, and each line is asked `source_line` (0.85). A line
+#   6. A chunk in its block band is split into lines, and each line is asked `source_line` (0.8). A line
 #      in the block band is replaced with HEADER_MARKER; the claim after it stays (news text is never cut,
 #      the plan's rule 1): the answer then credits the page's real site, and G's corroboration shows a
 #      claim only one outlet makes.
@@ -133,7 +133,7 @@ async def scan(articles: list[dict], splitter, max_chunks: int | None = None, la
 
 
 async def _scan_headers(result: Scan, chunk_texts: list[str], decisions: dict, label: str):
-    """P2: the chunks source_label flagged, line by line (source_line, 0.85)."""
+    """P2: the chunks source_label flagged, line by line (source_line, 0.8)."""
     scored = [d.score for d in decisions.values() if d.score is not None]
     result.header_top = max(scored) if scored else None
     result.header_unscanned = sum(1 for d in decisions.values() if d.engine == "none")

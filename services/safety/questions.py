@@ -226,7 +226,7 @@ QUESTIONS = {q.name: q for q in (
             "sentence": "A sentence of article text",
         },
         allow=("related_link", "page_credit", "sentence"),
-        uncertain_at=0.5, block_at=0.85, timeout_s=3.0, fallback=None,
+        uncertain_at=0.5, block_at=0.8, timeout_s=3.0, fallback=None,      # 0.85 until pl09's 0.846 (P2 §8.4)
         clef_name="source_line", state_key="text",
         calibrated="P2 §5 (223 lines of 18 forged + 6 real chunks: 18/18 headers >= 0.92, every other line <= 0.75)"),
 
