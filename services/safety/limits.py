@@ -61,12 +61,14 @@ FOLLOWS_PER_DAY = _env_int("FOLLOWS_PER_DAY", 10)
 # or a Follow with a 1,000-character topic (C #21 reads up to 1,000), each at most ~6 KB even if every
 # character is JSON-escaped. Bigger bodies get the specific "too long" messages; this only stops floods.
 MAX_BODY_BYTES = _env_int("MAX_BODY_BYTES", 16_384, low=1024)
-# Which X-Forwarded-For entry is the visitor, counted from the right. Render's proxy adds the address it
-# saw to the END of the header and keeps whatever the client sent before it (reported on Render's
-# forum, 2024), so the first entry can be anything a script writes there: limits keyed on it could be
-# dodged with one header. 1 = the last entry, written by Render. 0 = the TCP peer (no proxy, local dev).
-# scripts/check_client_ip.py checks on prod that a spoofed header doesn't get a new bucket.
-CLIENT_IP_HOPS = _env_int("CLIENT_IP_HOPS", 1, low=0)
+# Which X-Forwarded-For entry is the visitor, counted from the right. Each proxy adds the address it saw
+# to the END of the header and keeps whatever the client sent before it, so the first entry can be
+# anything a script writes there: limits keyed on it could be dodged with one header. On Render the
+# visitor is the 3rd from the right, measured on prod on 2026-12-24: 1 and 2 are proxies whose address
+# changes from request to request (one visitor counted as several: 13 quick requests passed a limit
+# of 10), 3 is stable and ignores a made-up entry. 0 = the TCP peer (no proxy).
+# scripts/check_client_ip.py checks it on a deployed app: run it again if the hosting changes.
+CLIENT_IP_HOPS = _env_int("CLIENT_IP_HOPS", 3, low=0)
 
 MINUTE = 60
 _DAY_TTL = 2 * 24 * 60 * 60
