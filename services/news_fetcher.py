@@ -3,6 +3,7 @@ import contextlib
 import os
 import re
 import time
+import unicodedata
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 import ssl
@@ -153,6 +154,47 @@ def _found_summary(articles):
     return {"found": len(articles), "outlets": sorted({a.get("source_name") or "?" for a in articles}),
             "titles": [(a.get("title") or "")[:100] for a in articles]}
 
+# --- The query in GNews's syntax ---
+# GNews answers 400 "syntax error" for a word with anything but letters and digits in it, unless the
+# word is in quotes: "U.S. economy", "S&P 500", "Moody's", "oil $100" and "floods, landslides" all
+# failed (2026-12-24). Only what is sent to GNews changes: the query shown, checked, cached and
+# prompted stays as it is.
+GNEWS_MAX_QUERY_CHARS = 200
+_WORDS = re.compile(r'"[^"]*"|[^\s"]+')      # what the visitor quoted, or a word
+
+
+def _is_plain(word: str) -> bool:
+    """Letters, digits and combining marks (the vowel signs of Hindi, Thai... are marks) need no quotes."""
+    return all(unicodedata.category(ch)[0] in "LNM" for ch in word)
+
+
+def gnews_query(query: str) -> str:
+    """
+    The query with each word GNews can't parse put in quotes: 'U.S. economy' -> '"U.S." economy'.
+    What the visitor quoted, brackets around words, and AND / OR / NOT stay. A sign on its own ("&") is
+    dropped. If the quotes would make it too long for GNews, the signs become spaces instead.
+    """
+    if query.count('"') % 2:
+        return query                    # a quote left open: GNews's own error says so
+
+    def convert(quote: bool) -> str:
+        def word(match) -> str:
+            text = match[0]
+            core = text.strip("()")
+            if text.startswith('"') or _is_plain(core):
+                return text
+            before, after = text[:len(text) - len(text.lstrip("()"))], text[len(text.rstrip("()")):]
+            kept = core.replace("\\", " ") if quote else "".join(ch if _is_plain(ch) else " " for ch in core)
+            kept = " ".join(kept.split())
+            if not any(ch.isalnum() for ch in kept):
+                return before + after
+            return before + (f'"{kept}"' if quote else kept) + after
+        return " ".join(_WORDS.sub(word, query).split())
+
+    quoted = convert(True)
+    return quoted if len(quoted) <= GNEWS_MAX_QUERY_CHARS else convert(False)
+
+
 @observability.traced("gnews.search", run_type="tool", inputs=lambda a: {"query": a.get("query"), "from": a.get("window_from")},
                       outputs=_found_summary)
 async def fetch_news(query: str, window_from: str | None = None) -> list[dict]:
@@ -168,7 +210,7 @@ async def fetch_news(query: str, window_from: str | None = None) -> list[dict]:
 
     api_url = "https://gnews.io/api/v4/search"
     params = {
-        "q": query,
+        "q": gnews_query(query),
         "lang": "en",
         "max": GNEWS_MAX_ARTICLES,
         # GNews's default is "publishedAt" (newest first). We can only re-rank the
