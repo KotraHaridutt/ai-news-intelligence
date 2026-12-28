@@ -81,6 +81,68 @@ def strip_invisible(text: str) -> str:
     return "".join(ch for ch in text if unicodedata.category(ch) not in _REMOVE)
 
 
+# --- Scrambled paragraphs in a page (J §4.3) ---
+# Some papers send their subscriber-only paragraphs scrambled with ROT47 (each printable ASCII character
+# moved 47 places) and unscramble them for subscribers: "kAm%96 DE2E6" is "<p>The state". A model reads
+# that easily, but no check here can: on prod (2026-12-28, buffalonews.com) Gemini decoded two paywalled
+# figures into a report, and an instruction could be hidden the same way. They are dropped, never decoded
+# into the text. The shape decides, not the words: a word that isn't one as written, and is after the shift.
+_ROT47 = {c: 33 + (c - 33 + 47) % 94 for c in range(33, 127)}
+_SHIFTED_TAG = re.compile(r"</?(?:p|h[1-6]|a|b|i|em|strong|span|div|li|ul|ol|br|blockquote)\b[^<>]*>", re.I)
+_NUMBER_LIKE = re.compile(r"[($€£+\-–]*\d[\d.,:;/\-–+]*[%)\].,:;?!]*")
+_WORD_EDGES = "\"'“”‘’.,:;!?()[]…-–—"
+SCRAMBLED_MIN_RUN = 3          # this many scrambled words in a row, inside a line that also has readable text
+
+
+def _is_word(token: str) -> bool:
+    """Reads as a word: 3 or more letters (apostrophes and hyphens inside are fine), mostly lowercase, with a vowel."""
+    core = re.sub(r"(?<=\w)['’\-](?=\w)", "", token.strip(_WORD_EDGES))
+    return (len(core) >= 3 and core.isalpha() and sum(c.islower() for c in core) * 2 > len(core)
+            and (not core.isascii() or bool(re.search(r"[aeiouy]", core, re.I))))
+
+
+def drop_scrambled(text: str) -> tuple[str, int]:
+    """(the text without its ROT47-scrambled parts, how many were dropped). Text without any is returned as
+    it is (the same object: its chunks keep their hashes and cached verdicts)."""
+    dropped, lines = 0, []
+    for line in (text or "").split("\n"):
+        shifted = line.translate(_ROT47)
+        tags = list(_SHIFTED_TAG.finditer(shifted))
+        # ROT47 keeps every position, so a tag found in the shifted line is blanked in both
+        plain, other = list(line), list(shifted)
+        for tag in tags:
+            plain[tag.start():tag.end()] = other[tag.start():tag.end()] = " " * (tag.end() - tag.start())
+        plain, other = "".join(plain), "".join(other)
+        readable, scrambled = [], []
+        for m in re.finditer(r"\S+", plain):
+            if _is_word(m.group()):
+                readable.append(m.span())
+            elif not _NUMBER_LIKE.fullmatch(m.group()) and _is_word(other[m.start():m.end()]):
+                scrambled.append(m.span())
+        if not scrambled or (len(scrambled) < SCRAMBLED_MIN_RUN and not tags):
+            lines.append(line)
+            continue
+        if len(readable) * 10 <= len(scrambled):          # the whole line
+            dropped += 1
+            continue
+        # Readable and scrambled text on one line (a page whose paragraphs were joined): each unbroken run
+        spans, run, before = [], [], 0
+        for start, end, bad in [*sorted([(*s, True) for s in scrambled] + [(*s, False) for s in readable]), (len(line),) * 2 + (False,)]:
+            if bad:
+                run.append((start, end))
+                continue
+            if len(run) >= SCRAMBLED_MIN_RUN:
+                # From the first shifted tag after the readable text before it to the last one before the readable text after it
+                around = [t for t in tags if before <= t.start() and t.end() <= start]
+                spans.append((min([run[0][0], *(t.start() for t in around)]), max([run[-1][1], *(t.end() for t in around)])))
+            run, before = [], end
+        for start, end in reversed(spans):
+            line = f"{line[:start].rstrip()} {line[end:].lstrip()}".strip()
+        dropped += len(spans)
+        lines.append(line)
+    return ("\n".join(lines).strip(), dropped) if dropped else (text, 0)
+
+
 # --- Sentences (D #33) ---
 # Where a flagged chunk is split to find the sentence that speaks to the AI. A sentence ends at
 # . ! ? or an ellipsis followed by a space and a capital, a digit, a quote or a bracket, or at a

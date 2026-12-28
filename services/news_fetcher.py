@@ -17,6 +17,7 @@ from bs4 import BeautifulSoup
 
 from services import errors, observability, usage
 from services.safety import events, network, privacy
+from services.safety.text import drop_scrambled
 
 # Building a TLS context loads the CA bundle, which blocks for ~0.5 s. Build it once
 # at import and share it, instead of once per AsyncClient (i.e. per request).
@@ -358,7 +359,7 @@ def _failure_reason(e: Exception) -> str:
     """
     Groups a scrape failure so the logs show which fix would pay off:
     HTTP errors point to blocking, too little text to paywalls or empty pages.
-    ScrapeFailed reasons: "HTTP <code>", "not HTML (<type>)", "too little text".
+    ScrapeFailed reasons: "HTTP <code>", "not HTML (<type>)", "too little text", "scrambled text".
     Feature 3 #98: "blocked address (<why>)" from the SSRF guard, "too many redirects" past MAX_REDIRECTS.
     """
     if isinstance(e, ScrapeFailed):
@@ -416,11 +417,16 @@ async def _read_page(client: httpx.AsyncClient, url: str, seen: dict) -> dict:
 
     # Parsing runs in a thread so the event loop keeps serving other requests
     full_text, page_date = await asyncio.to_thread(extract_page, html)
+    # Subscriber-only paragraphs sent scrambled: a model can read them, no check can (feature 3 J §4.3)
+    full_text, scrambled = await asyncio.to_thread(drop_scrambled, full_text)
     full_text, text_cut = cap_text(full_text)
+    if scrambled and not has_enough_text(full_text):
+        raise ScrapeFailed("scrambled text")
     if not has_enough_text(full_text):
         raise ScrapeFailed("too little text")
     cut = [*([f"page over {MAX_PAGE_BYTES // 1_000_000} MB: the first {MAX_PAGE_BYTES // 1_000_000} MB read"] if html_cut else []),
-           *([f"text over {MAX_TEXT_CHARS:,} characters: cut"] if text_cut else [])]
+           *([f"text over {MAX_TEXT_CHARS:,} characters: cut"] if text_cut else []),
+           *([f"{scrambled} scrambled paragraph{'s' if scrambled != 1 else ''} dropped"] if scrambled else [])]
     if cut:
         print(f"[INFO] Scrape cap: {'; '.join(cut)}: {url}")
     return {

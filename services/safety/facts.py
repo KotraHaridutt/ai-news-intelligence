@@ -50,7 +50,7 @@ NUMBER_WORDS = re.compile(r"\b(?:(?:" + "|".join(list(_TENS) + list(_UNITS)) + r
                           r"(?:[\s-]+|\b))+", re.I)
 # The attribution forms the prompts prescribe: "according to Reuters" (report, fact check),
 # "<Outlet> reports [X], while <Outlet> says [Y]" (contradictions), "(Outlet)" ending a timeline line
-_NAME = r"(?P<name>(?:[A-Z][\w&.'’-]*)(?:\s+(?:of|the|and|&|[A-Z][\w&.'’-]*)){0,5})"
+_NAME = r"(?P<name>" + checks.NAME_WORD + r"(?:\s+(?:of|the|and|&|" + checks.NAME_WORD + r")){0,5})"
 ATTRIBUTIONS = [re.compile(r"(?i:according\s+to)\s+(?:(?i:the)\s+)?" + _NAME),
                 re.compile(_NAME + r"\s+(?:reports|reported|says|said)\b(?!\s+by\b)"),
                 re.compile(r"\b(?i:reported\s+by)\s+(?:(?i:the)\s+)?" + _NAME)]

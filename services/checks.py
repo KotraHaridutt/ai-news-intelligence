@@ -17,6 +17,12 @@ BANNED_PHRASES = ("based on the provided context", "according to the provided co
 # A timeline line: "2026-10-09: what happened (Outlet)", also with a partial date (2026-10 or 2026),
 # a bullet or bold around the date, which the model sometimes adds
 TIMELINE_LINE = re.compile(r"^\s*(?:[-*•]\s*)?\**(?P<date>\d{4}(?:-\d{2}(?:-\d{2})?)?)\**\s*:\s*(?P<event>.+?)\s*\((?P<outlet>[^()]+)\)\s*\.?\s*$")
+# One capitalised word of an outlet's or person's name. A full stop belongs to it only inside the word ("cnet.com"),
+# after initials ("U.S. News") or a short title ("Gov. Hochul", "St. Louis"); otherwise the sentence ends there:
+# "according to the Buffalo News. Governor Kathy Hochul is ..." names the Buffalo News (prod, 2026-12-28).
+NAME_WORD = (r"(?:(?:[A-Z]\.)+[\w&'’-]*|(?:Mr|Mrs|Ms|Dr|St|Ft|Mt|Gov|Sen|Rep|Gen|Prof|Lt|Col|Capt|Sgt|Rev)\.(?=\s)"
+             r"|[A-Z](?:[\w&'’-]|\.(?=\w))*)")
+NAMED_SOURCE = re.compile(r"(?i:according to)\s+(?:(?i:the)\s+)?(" + NAME_WORD + r"(?:\s+" + NAME_WORD + r"){0,4})")
 CONSISTENT = re.compile(r"\b(largely|broadly|generally|mostly)\s+consistent\b|\bno (significant|direct|major) contradictions?\b", re.I)
 REPORT_WORDS = (150, 1500)
 # "According to X" often names a quoted firm or person ("according to Edwards Asset Management"),
@@ -65,7 +71,7 @@ def check_report(answer: str, sources) -> dict:
     banned = [p for p in BANNED_PHRASES if p in text.lower()]
     # "According to"/"according to" either case; the name itself must be capitalised
     named = [n.rstrip(".'’-") for n in
-             re.findall(r"(?i:according to)\s+(?:(?i:the)\s+)?([A-Z][\w&.'’-]*(?:\s+[A-Z][\w&.'’-]*){0,4})", text)]
+             NAMED_SOURCE.findall(text)]
     outlets = _outlets(sources)
     unknown = sorted({n for n in named if not any(_mentions(n, o) or _mentions(o, n) for o in outlets)})
     unknown_outlets = [n for n in unknown if MEDIA_WORDS.search(n)]
