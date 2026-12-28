@@ -44,6 +44,15 @@ TOPIC_NOTES = {
 BULLET = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+")
 SENTENCE_END = re.compile(r"(?<=[.!?])[\"”')\]]*\s+(?=[A-Z\"“(\[])")
 ABBREVIATION_END = re.compile(r"(?:\b(?:[A-Z]\.){2,}|\b(?:Mr|Mrs|Ms|Dr|St|Inc|Corp|Co|Ltd|Jr|Sr|vs|No|Gov|Sen|Rep|Gen)\.)$")
+# "7:30 p.m. ET/4:30 p.m. PT", "11:30 p.m. Saturday", "8 p.m. January 10, 2027": a clock time goes on with its
+# zone, day or date. Cut there, the rest was often too short to be checked (prod, 2026-12-28: "4:30
+# p.m. PT" passed, and the source said 4:40). Joining a real new sentence ("... 8 p.m. Saturday was quiet.") is the safe
+# mistake: both are still checked, as one unit.
+CLOCK_END = re.compile(r"\b[ap]\.m\.$", re.I)
+_ZONE = (r"(?:[ECMP][SD]?T|AK[SD]T|HS?T|A[CEW]?[SD]T|NZ[SD]T|GMT|UTC|BST|IST|CES?T|EES?T|WES?T|[JKH]KT|JST|KST|SGT|PKT|MSK|WIB)\b"
+         r"|(?:Eastern|Central|Mountain|Pacific)\b|[A-Z][a-z]+(?: [A-Z][a-z]+)? time\b")
+CLOCK_REST = re.compile(r"\(?(?:" + _ZONE + r"|(?:" + "|".join(d.capitalize() for d in facts.WEEKDAYS) + r")\b|"
+                        + facts.BARE_MONTH.pattern + r")|\(\d")
 
 
 def units(answer: str) -> list[str]:
@@ -59,9 +68,10 @@ def units(answer: str) -> list[str]:
         if BULLET.match(line) or re.match(r"^\**\d{4}(-\d{2}){0,2}\**\s*:", line):
             out.append(line)
             continue
-        for sentence in (s.strip() for s in SENTENCE_END.split(line) if s.strip()):
+        for n, sentence in enumerate(s.strip() for s in SENTENCE_END.split(line) if s.strip()):
             # "U.S. Federal Reserve", "Mr. Altman": the split above cut after an abbreviation
-            if out and ABBREVIATION_END.search(out[-1]) and not BULLET.match(out[-1]):
+            abbreviation = out and ABBREVIATION_END.search(out[-1]) and not BULLET.match(out[-1])
+            if abbreviation or (n and CLOCK_END.search(out[-1]) and CLOCK_REST.match(sentence)):
                 out[-1] = f"{out[-1]} {sentence}"
             else:
                 out.append(sentence)
