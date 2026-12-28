@@ -29,6 +29,8 @@ DATE_PATTERNS = [
     re.compile(r"(?<!\d)" + _YEAR + r"-(?P<mnum>0[1-9]|1[0-2])(?![\d-])"),
     re.compile(r"\b" + _MONTH + r"\s+" + _YEAR + r"\b", re.I),
 ]
+# A month on its own in the SOURCES ("In January, the spacecraft will power off"). Case matters: "may" is a verb.
+BARE_MONTH = re.compile(r"\b(" + "|".join(sorted((m.capitalize() for m in MONTHS), key=len, reverse=True)) + r")\b")
 TIME = re.compile(r"(?<![\d:.])(?P<h>[01]?\d|2[0-3])[:.](?P<m>[0-5]\d)(?!\d)(?:\s*(?P<ap>[ap])\.?m\.?)?", re.I)
 TIME_AP = re.compile(r"(?<![\d:.])(?P<h>1[0-2]|0?[1-9])\s*(?P<ap>[ap])\.?m\.?(?![a-z])", re.I)
 # A figure: digits with optional thousands separators and decimals, then an optional scale. A sign
@@ -70,6 +72,7 @@ class Sources:
     dates: set = field(default_factory=set)     # (year | None, month, day)
     months: set = field(default_factory=set)    # (year | None, month)
     years: set = field(default_factory=set)
+    inferred_years: set = field(default_factory=set)   # of dates the sources give without a year
     times: set = field(default_factory=set)     # (hour 0-23, minute)
     published: list[date] = field(default_factory=list)
     outlets: list[str] = field(default_factory=list)
@@ -166,6 +169,29 @@ def _published(value) -> date | None:
             return None
 
 
+def _nearest_years(month: int, published: date) -> list[int]:
+    """The year a month named without one means in an article published then: the nearest such month.
+    "Feb 27" and "In January" in December 2026 -> 2027; "Dec 30" in January 2027 -> 2026. Exactly six
+    months away is as near on both sides: both years."""
+    return [y for y in (published.year - 1, published.year, published.year + 1)
+            if abs((y - published.year) * 12 + month - published.month) <= 6]
+
+
+def _infer_years(out: Sources, text: str, published: date) -> None:
+    """Adds one article's dates without a year, with the year its publish date gives them. An answer that
+    writes that year is right, though the article never says it (prod, 2026-12-24: "February 27, 2027"
+    was reported as not in the sources)."""
+    named = [(month, day) for (year, month, day), _ in find_dates(text) if year is None]
+    dated = [span for _, span in find_dates(text)]
+    named += [(MONTHS[m.group(1).lower()], None) for m in BARE_MONTH.finditer(_blank(text, dated))]
+    for month, day in named:
+        for year in _nearest_years(month, published):
+            if day is not None:
+                out.dates.add((year, month, day))
+            out.months.add((year, month))
+            out.inferred_years.add(year)
+
+
 def read_sources(sources: list[dict]) -> Sources:
     """sources: [{"title", "source_name", "published_at", "text"}], one per chunk (or article) the answer
     was written from."""
@@ -189,6 +215,10 @@ def read_sources(sources: list[dict]) -> Sources:
         out.dates.add((d.year, d.month, d.day))
         out.months.add((d.year, d.month))
         out.years.add(d.year)
+    for s in sources:
+        published = _published(s.get("published_at"))
+        if published:
+            _infer_years(out, f"{s.get('title') or ''}\n{s.get('text') or ''}", published)
     return out
 
 
@@ -267,7 +297,7 @@ def check_sentence(sentence: str, src: Sources) -> Problems:
             problems.figures.append(text[span[0]:span[1]])
     rest = _blank(text, [span for _, span in dates] + [span for _, span in times])
     for year in re.findall(r"(?<![\w.,\-])((?:19|20)\d{2})(?![\w,\-])", rest):
-        if int(year) not in src.years:
+        if int(year) not in src.years | src.inferred_years:
             problems.dates.append(year)
     for figure in find_figures(rest):
         if not _figure_found(figure, src):
