@@ -252,8 +252,9 @@ def topic_note(topic: dict | None) -> tuple[str | None, float]:
 
 
 def unsupported_note(n: int) -> str:
-    return (f"{n} statement{'s' if n != 1 else ''} in this answer {'don’t' if n != 1 else 'doesn’t'} match the cited "
-            "articles. Check them against the sources below.")
+    # "couldn't match", not "is wrong": the check can miss a fact the articles do state (J §4.3)
+    return (f"We couldn’t match {n} statement{'s' if n != 1 else ''} in this answer to the cited articles. "
+            f"Please check {'them' if n != 1 else 'it'} against the sources below.")
 
 
 async def check_answer(where: str, text: str, rows: list[dict]) -> dict:

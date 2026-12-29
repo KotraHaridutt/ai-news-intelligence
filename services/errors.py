@@ -278,10 +278,8 @@ def answer_blocked(prompt_type: str, log=""):
                          "Please try another view or a different topic.", log, kind="withheld", reportable=True)
 
 def rate_limited(seconds: int, log=""):
-    """L #87: per-IP limit per minute."""
-    seconds = max(1, int(seconds))
-    return AppError(429, f"You're sending requests too quickly. Please wait {seconds} second{'s' if seconds != 1 else ''} "
-                         "and try again.", log, _retry_after(seconds), kind="limit")
+    """L #87: per-IP limit per minute. The wait isn't in the message: the page counts it down from retry_after (Q #122)."""
+    return AppError(429, "You're sending requests too quickly.", log, _retry_after(max(1, int(seconds))), kind="limit")
 
 def daily_share_used(seconds_left=None, log=""):
     """L #89: this visitor's share of the day's chat calls is used up."""

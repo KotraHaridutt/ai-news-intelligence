@@ -53,6 +53,8 @@ function friendlyError(status, detail) {
 
 // Feature 3 Q #122: a safety refusal or limit isn't a fault, so it doesn't look like one. Each kind the
 // server names gets its own box and title; anything else is the red error box.
+const COUNTDOWN_MAX_SECONDS = 600;   // a longer wait is a day's limit: its message says when it resets
+const DAILY_LIMIT_TITLE = "Daily limit reached";
 const ERROR_KINDS = {
     refused: { title: "This topic wasn't searched", box: "border-amber-300 bg-amber-50 text-amber-900" },
     coverage: { title: "Not enough coverage", box: "border-amber-300 bg-amber-50 text-amber-900" },
@@ -72,27 +74,28 @@ function showError(message, error) {
     // textContent, not innerHTML: server text is shown as text, never parsed as HTML. A plain error is the
     // message alone, as before; a kind gets its title above the message.
     errorEl.innerHTML = "";              // clears the last error's parts (an empty string: nothing is parsed)
+    const wait = error && error.kind === "limit" && Number.isInteger(error.retryAfter) ? error.retryAfter : 0;
     if (kind) {
-        errorEl.appendChild(textEl("p", kind.title, "font-semibold mb-1"));
+        errorEl.appendChild(textEl("p", wait > COUNTDOWN_MAX_SECONDS ? DAILY_LIMIT_TITLE : kind.title, "font-semibold mb-1"));
         errorEl.appendChild(textEl("p", message));
     } else {
         errorEl.textContent = message;
     }
     if (countdownTimer) { clearTimeout(countdownTimer); countdownTimer = null; }
-    if (error && error.kind === "limit" && Number.isInteger(error.retryAfter) && error.retryAfter > 0 && error.retryAfter <= 600) {
-        errorEl.appendChild(countdown(error.retryAfter));
+    if (wait > 0 && wait <= COUNTDOWN_MAX_SECONDS) {
+        errorEl.appendChild(countdown(wait));
     }
     if (error && typeof error.reportId === "string" && REPORT_ID.test(error.reportId)) {
         errorEl.appendChild(reportLink(error.reportId));
     }
 }
 
-// Q #122: "You can try again in 12 s", counting down from the server's Retry-After
+// Q #122: "You can try again in 12 seconds", counting down from the server's Retry-After
 function countdown(seconds) {
     const el = textEl("p", "", "mt-2 text-sm");
     let left = seconds;
     const tick = () => {
-        el.textContent = left > 0 ? `You can try again in ${left} s.` : "You can try again now.";
+        el.textContent = left > 0 ? `You can try again in ${left} second${left === 1 ? "" : "s"}.` : "You can try again now.";
         if (left-- > 0) countdownTimer = setTimeout(tick, 1000);
     };
     tick();
