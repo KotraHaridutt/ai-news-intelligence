@@ -3,15 +3,13 @@ import os
 
 from fastapi import APIRouter, Request
 
-from services import errors, scheduler_service
+from services import errors, schedule_store, scheduler_service
 from services.cache_service import WatchStoreUnavailable
 
 # --- Feature 6, Section C: the scheduler's routes, /api/internal/scheduler/* ---
 # For the timer (Section D) only. server.py includes this router. Neither route is a visitor's request
 # (safety/limits.INTERNAL): no per-visitor limits, but an address with 5 wrong tokens in a minute has to wait.
 # The routes themselves aren't traced; each topic that had work done has its own trace (scheduler_service).
-
-MIN_TOKEN_LENGTH = 32
 
 router = APIRouter(prefix="/api/internal/scheduler", include_in_schema=False)
 
@@ -22,10 +20,10 @@ def authorize(request: Request):
     the feature is off, and the answer is the same 404 as for an address that doesn't exist. Read on each
     request, and compared in constant time, so the time an answer takes says nothing about the token.
     """
-    token = (os.getenv("SCHEDULER_TOKEN") or "").strip()
-    if len(token) < MIN_TOKEN_LENGTH:
-        raise errors.not_found(f"SCHEDULER_TOKEN is shorter than {MIN_TOKEN_LENGTH} characters: the scheduler is off"
-                               if token else "SCHEDULER_TOKEN isn't set: the scheduler is off")
+    token = schedule_store.scheduler_token()
+    if not token:
+        raise errors.not_found(f"SCHEDULER_TOKEN is shorter than {schedule_store.MIN_TOKEN_LENGTH} characters: the scheduler is off"
+                               if os.getenv("SCHEDULER_TOKEN", "").strip() else "SCHEDULER_TOKEN isn't set: the scheduler is off")
     scheme, _, given = (request.headers.get("authorization") or "").partition(" ")
     same = hmac.compare_digest(given.strip().encode("utf-8"), token.encode("utf-8"))
     if scheme.lower() != "bearer" or not same:

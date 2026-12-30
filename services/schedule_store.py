@@ -1,4 +1,5 @@
 import json
+import os
 import secrets
 import weakref
 from asyncio import Lock
@@ -35,6 +36,7 @@ LOCK_SECONDS = 180
 DONE_TTL = 3 * 24 * 60 * 60
 RUN_TTL = 14 * 24 * 60 * 60
 RECAP_TTL = 30 * 24 * 60 * 60
+MIN_TOKEN_LENGTH = 32                   # SCHEDULER_TOKEN
 MAX_FAILURES = 2                        # a topic that failed gets one more try in the same run
 
 SOURCES = ("manual", "auto", "catch_up")
@@ -78,6 +80,12 @@ def digest_sent_key(slot: str, sub_id: str) -> str:
 
 
 # --- Time ---
+
+def scheduler_token() -> str:
+    """SCHEDULER_TOKEN, or "" when it isn't set or short enough to guess: then the scheduler is off, and the page
+    must not promise what only the scheduler does (a weekly recap, a digest). Read on each call."""
+    token = (os.getenv("SCHEDULER_TOKEN") or "").strip()
+    return token if len(token) >= MIN_TOKEN_LENGTH else ""
 
 def utc_now() -> datetime:
     return datetime.now(timezone.utc)
