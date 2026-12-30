@@ -23,7 +23,12 @@
         <section id="following" class="hidden mt-6 p-4 border rounded-lg bg-white shadow-sm" aria-label="Followed topics">
             <h2 class="font-semibold mb-2">Following</h2>
             <ul id="following-list" class="divide-y text-sm"></ul>
+            <!-- "Send me a daily digest" (feature 6, static/digest.js) -->
+            <div id="digest" class="hidden mt-4 pt-4 border-t"></div>
         </section>
+
+        <!-- Opened from a digest email: confirm or unsubscribe (feature 6, static/digest.js) -->
+        <section id="digest-link" class="hidden mt-6 p-4 border rounded-lg bg-white shadow-sm" aria-label="Daily digest"></section>
 
         <div id="loading" class="hidden text-center mt-6 text-blue-600 font-medium">
             <p id="loading-text">Analyzing... This can take a moment for a new topic.</p>
@@ -72,6 +77,9 @@
             <p id="update-window" class="text-sm text-gray-600 mb-3"></p>
             <p id="update-gap" class="hidden text-sm mb-3 p-3 rounded-lg bg-amber-50 text-amber-800"></p>
             <p id="update-message" class="hidden text-sm mb-3 p-3 rounded-lg bg-amber-50 text-amber-800"></p>
+            <!-- Feature 6: this week's recap (static/recap.js), then what was found while you were away (static/updates.js) -->
+            <div id="update-recap" class="mb-4"></div>
+            <div id="update-unread" class="space-y-4 mb-4"></div>
             <div id="update-body" class="space-y-4"></div>
             <button id="log-btn" class="mt-6 text-sm text-blue-700 hover:underline disabled:opacity-50">Story log ▸</button>
             <div id="story-log" class="hidden mt-3 space-y-3 text-sm"></div>
@@ -80,5 +88,9 @@
     </div>
 
     <script src="/static/app.js"></script>
+    <!-- Feature 6: each adds its part through app.js's pageHooks -->
+    <script src="/static/updates.js"></script>
+    <script src="/static/recap.js"></script>
+    <script src="/static/digest.js"></script>
 </body>
 </html>

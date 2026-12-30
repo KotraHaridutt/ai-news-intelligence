@@ -176,7 +176,7 @@ def _error_kind(error) -> str:
 
 
 # --- Chat calls (#31) ---
-VIEWS = ("report", "timeline", "contradictions", "update")
+VIEWS = ("report", "timeline", "contradictions", "update", "recap")
 
 
 class UsageHandler(AsyncCallbackHandler):

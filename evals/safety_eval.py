@@ -240,6 +240,27 @@ class MemoryCache:
             setattr(cs, name, fn)
         cs.require_watch_store = lambda: None
 
+        # Feature 6: a check saves through schedule_store, which must not reach the real Redis either
+        from services import schedule_store
+
+        async def visit(watch_ids, now=None, force=False):
+            return {i: i in mem.watches for i in watch_ids}
+
+        async def save_check(watch_id, snapshot, result, source, now=None, total=None):
+            if watch_id not in mem.watches:
+                return None
+            mem.watches[watch_id] = copy.deepcopy(snapshot)
+            return "h1"
+
+        async def history(watch_id):
+            return []
+
+        async def forget(watch_id, now=None):
+            return None
+
+        for name, fn in dict(visit=visit, save_check=save_check, history=history, forget=forget).items():
+            setattr(schedule_store, name, fn)
+
 
 MEMORY = MemoryCache()
 

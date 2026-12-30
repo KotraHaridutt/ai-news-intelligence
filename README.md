@@ -96,7 +96,7 @@ Steps 1–4 are cached in Redis ([Upstash](https://upstash.com/)), outside the a
 | `v1:emb:<model>:<task type>:<sha256 of text>` | Embedding vector (`float32` bytes) | 7 days |
 | `v1:since:<hour>:<query>` | A check's article list for a window (shared by checks of a topic in the same hour) | 2 h |
 | `v1:answer:<answer_id>` | An answer shown on the page (query, view, markdown, `built_at`), so Follow can store what it said | 2 h |
-| `v1:watch:<watch_id>` | A followed topic: its stories (float16 vectors), seen URLs, "already told" text, last result | 30 days after the last check |
+| `v1:watch:<watch_id>` | A followed topic: its stories (float16 vectors), seen URLs, "already told" text, last result | 30 days after the last visit |
 
 - **A cache hit** rebuilds the FAISS index from cached page text and vectors, with no GNews call, scraping or embedding (about 1.5 s in testing, against about 28 s for a full build).
 - **Page text and vectors are shared across queries**, keyed by URL and by text hash, so a new query that returns articles seen before only scrapes and embeds what's new. Identical wire copies are embedded once.
@@ -218,7 +218,7 @@ A check returns:
 | `503` | Temporary: GNews daily quota, rate limit or maintenance; Gemini busy or rate-limited | Today's news search limit has been reached. It resets at midnight UTC, so please try again later. |
 | `504` | Gemini took too long (embedding, or the 75 s answer deadline) | The AI took too long to write the report. Please try again. |
 | `409` | Follow: the report's article list expired or was rebuilt since the report (or the answer belongs to another topic) | This report is more than 2 hours old. Analyze the topic again, then follow it. |
-| `404` | A followed topic that expired (30 days without a check) or an incomplete link | This followed topic has expired after 30 days without a check, or the link is incomplete. Follow it again to start a new history. |
+| `404` | A followed topic that expired (30 days without a visit) or an incomplete link | This followed topic has expired after 30 days without a visit, or the link is incomplete. Follow it again to start a new history. |
 | `503` | Following without Redis; or a check that worked but couldn't be saved (it isn't shown) | Following topics is unavailable right now. You can still analyze topics as usual. |
 | `422` / `404` / `503` | Reporting a refusal as wrong: an unreadable report; a refusal older than 2 hours; Redis, tracing or LangSmith unavailable | This refusal can't be reported any more: refusals can be reported for 2 hours. Try your topic again to report it. |
 | `422` / `404` / `409` / `503` | Rating: an unreadable rating or a comment over 1,000 characters; an answer older than 2 hours; an answer whose trace wasn't sent; Redis, tracing or LangSmith unavailable | Couldn't save your feedback right now. Please try again in a minute. |
@@ -395,7 +395,7 @@ Names in topics and answers are never touched: public figures are what news is a
 | Your browser (`localStorage`) | Your followed topics (topic, watch id) | Until you unfollow or clear site data | Unfollow, or clear the site's data |
 | Redis: article list per topic | The topic (as the key) and the articles found | 2 hours | Expires |
 | Redis: answers | The topic, the view, the answer text, which trace wrote it | 2 hours | Expires |
-| Redis: followed topic | The topic, the report and updates already shown, the story log | 30 days after the last check | **Unfollow** deletes it at once |
+| Redis: followed topic | The topic, the report and updates already shown, the story log | 30 days after the last visit | **Unfollow** deletes it at once |
 | Redis: scraped pages | Article text from news sites, with its source and fetch time | 36 hours | Expires; `scripts/purge_url.py` removes one page everywhere |
 | Redis: embeddings and safety verdicts | Vectors of article chunks and topics; Clef's scores. Keyed by a hash of the text: no text is stored | 7 days | Expires |
 | Redis: usage counters | Calls and neurons per day: no text | 2 days | Expires |
@@ -486,7 +486,7 @@ Limits of following, on the free plans:
 
 - **"Latest" is at least 12 hours old:** the GNews free plan returns articles with a 12-hour delay, and a check shows the window it covered.
 - **10 articles per check:** a busy topic can have more new articles than one search returns; the check shows the 10 best matches.
-- **No account:** followed topics live in the browser; a link moves one to another browser, and a topic expires after 30 days without a check.
+- **No account:** followed topics live in the browser; a link moves one to another browser, and a topic expires after 30 days without a visit.
 - **20 AI calls a day per model** on the Gemini free tier, shared by reports and checks (a check with nothing unseen uses none).
 
 ## License

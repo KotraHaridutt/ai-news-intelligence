@@ -42,7 +42,7 @@ _TRUE = {"1", "true", "yes", "on"}
 # (?token=...), and an httpx error keeps that URL on its request object. These rules catch it
 # wherever it ends up, and the exact values below catch every key whatever its shape.
 SECRET_ENV_VARS = ("GOOGLE_API_KEY", "GEMINI_API_KEY", "GNEWS_API_KEY", "LANGSMITH_API_KEY", "LANGCHAIN_API_KEY",
-                   "CLOUDFLARE_API_TOKEN")
+                   "CLOUDFLARE_API_TOKEN", "SCHEDULER_TOKEN", "RESEND_API_KEY")
 SECRET_PATTERNS = [
     # A key or token in a URL query
     (re.compile(r"(?i)([?&](?:token|key|api_key|apikey|access_token)=)[^&\s'\"<>]+"), r"\1[redacted]"),

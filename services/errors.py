@@ -210,7 +210,7 @@ def analysis_failed(e: Exception):
 
 # What the user asked for, by prompt type
 _OUTPUT_NAMES = {"report": "report", "timeline": "timeline", "contradictions": "analysis of conflicting reports",
-                 "update": "update"}
+                 "update": "update", "recap": "weekly recap"}
 
 def report_failed(e: Exception, prompt_type: str):
     """The chat model (or the retrieval step before it) failed."""
@@ -331,12 +331,60 @@ def report_not_followable(log=""):
     return AppError(409, "This report can't be followed. Analyze the topic again, then follow it.", log)
 
 def watch_not_found(log=""):
-    return AppError(404, "This followed topic has expired after 30 days without a check, or the link is incomplete. "
+    return AppError(404, "This followed topic has expired after 30 days without a visit, or the link is incomplete. "
                          "Follow it again to start a new history.", log)
 
 def check_not_saved(log=""):
     """The check worked but its result couldn't be saved: showing it would show the same news again next time."""
     return AppError(503, "Couldn't save this check, so its results aren't shown. Please check again in a minute.", log)
+
+
+
+# --- The scheduler, unread results, the digest and the recap (feature 6) ---
+
+def unread_unavailable(log=""):
+    return AppError(503, "Couldn't load your unread updates. Your topics are safe. Please try again in a minute.", log)
+
+def not_found(log=""):
+    """The scheduler's routes without SCHEDULER_TOKEN: the same answer as an address that doesn't exist."""
+    return AppError(404, "Not Found", log)
+
+def scheduler_unauthorized(log=""):
+    return AppError(401, "Not authorized.", log)
+
+def scheduler_bad_request(log=""):
+    """An unknown job, or a slot that isn't a date with am or pm."""
+    return AppError(400, "Unknown job or slot.", log)
+
+def digest_unavailable(log=""):
+    """DIGEST_CHANNEL or its key isn't set."""
+    return AppError(503, "The daily digest isn't available right now. Your topics still update on this page.", log)
+
+def digest_bad_address(log=""):
+    """log: never the address itself (feature 6 #52)."""
+    return AppError(400, "That email address doesn't look right. Please check it.", log)
+
+def digest_no_topics(log=""):
+    return AppError(400, "Choose at least one topic for your digest.", log)
+
+def digest_already_sent(seconds_left=None, log=""):
+    """One confirmation per address per day."""
+    return AppError(429, "We've already sent a confirmation to this address today. Check your inbox and spam folder.",
+                    log, _retry_after(seconds_left), kind="limit")
+
+def digest_limit(seconds_left=None, log=""):
+    """This visitor's sign-ups for today are used up (limits.DIGESTS_PER_DAY)."""
+    return AppError(429, "You've signed up for the maximum number of digests today. Please try again tomorrow.",
+                    log, _retry_after(seconds_left), kind="limit")
+
+def digest_not_sent(log=""):
+    return AppError(502, "We couldn't send the confirmation email. Please try again in a few minutes.", log)
+
+def digest_link_expired(log=""):
+    return AppError(410, "This link has expired. Sign up again to get a new one.", log)
+
+def no_recap(log=""):
+    return AppError(404, "The first weekly recap for this topic comes on Sunday evening.", log)
 
 
 # --- Rating an answer (feature 2, Section J) ---

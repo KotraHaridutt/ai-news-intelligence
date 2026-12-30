@@ -23,6 +23,11 @@ from services.safety import events, limits, settings
 # unguessable watch id).
 
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+# The one exception to "JSON only" (feature 6 Q14): a mail app's own unsubscribe button posts the form
+# "List-Unsubscribe=One-Click" (RFC 8058) from the mail provider's server. What such a request can do is
+# limited by the secret token in its address: it stops that one digest, nothing else.
+FORM_PATHS = frozenset({"/api/digest/unsubscribe"})
+FORM_TYPES = frozenset({"application/x-www-form-urlencoded", "multipart/form-data"})
 SAME_SITE_VALUES = frozenset({"same-origin", "none"})
 _DEFAULT_PORTS = {"http": "80", "https": "443"}
 
@@ -45,6 +50,12 @@ def is_json(content_type: str | None) -> bool:
     """'application/json; charset=utf-8' and 'application/merge-patch+json' -> True."""
     media = (content_type or "").split(";", 1)[0].strip().lower()
     return media == "application/json" or (media.startswith("application/") and media.endswith("+json"))
+
+
+def accepts(path: str, content_type: str | None) -> bool:
+    """JSON everywhere; a form only where a mail app sends one."""
+    media = (content_type or "").split(";", 1)[0].strip().lower()
+    return is_json(content_type) or (path.rstrip("/") in FORM_PATHS and media in FORM_TYPES)
 
 
 def _host_port(netloc: str, scheme: str | None = None) -> str:
@@ -101,7 +112,7 @@ class RequestOrigin:
         if scope["type"] != "http" or scope.get("method", "GET") in SAFE_METHODS:
             return await self.app(scope, receive, send)
         path = scope.get("path", "")
-        if has_body(scope) and not is_json(_header(scope, b"content-type")):
+        if has_body(scope) and not accepts(path, _header(scope, b"content-type")):
             content_type = (_header(scope, b"content-type") or "none")[:60]
             return await limits.send_error(errors.not_json(f"Content-Type {content_type}"), scope, receive, send)
         mode = settings.mode("origin")

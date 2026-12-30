@@ -2,6 +2,22 @@
 // can allow only this file: no inline script, no onclick="" attributes (wireButtons, at the bottom).
 // Loaded at the end of <body>, after the elements it uses. Client build wxkwsdmu1.
 
+// ===================== Hooks for the page's other scripts (feature 6) =====================
+// updates.js, recap.js and digest.js load after this file and add their parts here, so they don't edit it.
+// They may also use its functions (apiRequest, textEl, appendStories, ...). A hook that fails is logged and
+// skipped: a broken extra must never take the report or the Following list down with it.
+//   followingRow(entry, li)     a topic's row was drawn, before its buttons
+//   followingShown(followed)    the whole list was drawn (also when it's empty)
+//   updateShown(data)           a topic was opened: a check's result, or {watch_id, query} from openTopic
+//   updateHidden()              the update view was closed
+const pageHooks = { followingRow: [], followingShown: [], updateShown: [], updateHidden: [] };
+function onPage(name, hook) { pageHooks[name].push(hook); }
+function runHooks(name, ...args) {
+    for (const hook of pageHooks[name]) {
+        try { hook(...args); } catch (error) { console.error(`${name} hook failed:`, error); }
+    }
+}
+
 // Only absolute http(s) URLs become links; javascript:, data: and anything unparseable don't
 function safeUrl(url) {
     try {
@@ -492,7 +508,7 @@ function renderFollowing() {
     list.innerHTML = "";
     if (followed.length === 0) {
         section.classList.add("hidden");
-        return;
+        return runHooks("followingShown", followed);
     }
     section.classList.remove("hidden");
     const button = (label, onClick, className) => {
@@ -508,6 +524,7 @@ function renderFollowing() {
             ? "expired"
             : (entry.last_checked_at ? `checked ${timeAgo(entry.last_checked_at)}` : "not checked yet");
         li.appendChild(textEl("span", status, entry.expired ? "text-red-700" : "text-gray-500"));
+        runHooks("followingRow", entry, li);
         if (!entry.expired) {
             li.appendChild(button("Check for updates", () => checkTopic(entry.watch_id),
                 "bg-blue-600 text-white px-3 py-1 rounded hover:bg-blue-700"));
@@ -517,6 +534,7 @@ function renderFollowing() {
             "text-gray-600 hover:underline"));
         list.appendChild(li);
     }
+    runHooks("followingShown", followed);
 }
 
 // Follow: saves the report on screen (and the other views already opened) as the
@@ -558,7 +576,7 @@ async function checkTopic(watchId) {
         renderUpdate(data);
     } catch (error) {
         if (error instanceof ShownError && error.status === 404) {
-            // Expired on the server (30 days without a check) or a bad link: offer to remove it
+            // Expired on the server (30 days without a visit) or a bad link: offer to remove it
             entry.expired = true;
             saveFollowed();
         }
@@ -640,6 +658,7 @@ function hideUpdate() {
     currentUpdate = null;
     document.getElementById("update-view").classList.add("hidden");
     document.getElementById("story-log").classList.add("hidden");
+    runHooks("updateHidden");
 }
 
 function linkList(links) {
@@ -670,46 +689,10 @@ function storyCard() {
     return card;
 }
 
-function renderUpdate(data) {
-    currentUpdate = data;
-    document.getElementById("result").classList.add("hidden");
-    document.getElementById("update-view").classList.remove("hidden");
-    document.getElementById("story-log").classList.add("hidden");
-    document.getElementById("log-btn").textContent = "Story log ▸";
-    document.getElementById("update-title").textContent = `What's new: ${data.query}`;
-
-    const w = data.window || {};
-    let windowText = `Covers articles published ${formatDate(w.from, true)} – ${formatDate(w.to_approx, true)} UTC `
-        + "(up to the 10 best matches; the news feed runs about 12 hours behind).";
-    if (data.reused) windowText += ` Shown from your check ${timeAgo(data.checked_at)}.`;
-    document.getElementById("update-window").textContent = windowText;
-
-    const gapEl = document.getElementById("update-gap");
-    if (w.gap_not_covered) {
-        gapEl.textContent = `Your last check was a while ago: articles published between ${formatDate(w.gap_not_covered.from, true)} `
-            + `and ${formatDate(w.gap_not_covered.to, true)} UTC couldn't be searched.`;
-        gapEl.classList.remove("hidden");
-    } else {
-        gapEl.classList.add("hidden");
-    }
-    const messageEl = document.getElementById("update-message");
-    if (data.message) {
-        messageEl.textContent = data.message;
-        messageEl.classList.remove("hidden");
-    } else {
-        messageEl.classList.add("hidden");
-    }
-
-    const body = document.getElementById("update-body");
-    body.innerHTML = "";
+// A result's new stories and updates as cards: a check's result, or a stored one (feature 6)
+function appendStories(body, data) {
     const newStories = data.new_stories || [];
     const updates = data.updates || [];
-
-    if (data.nothing_new) {
-        const since = data.previous_check ? ` (${timeAgo(data.previous_check)})` : "";
-        body.appendChild(textEl("p", `Nothing new since your last check${since}.`, "p-4 border rounded-lg bg-white"));
-    }
-
     if (newStories.length) {
         body.appendChild(textEl("h3", `New stories (${newStories.length})`, "font-semibold"));
         for (const story of newStories) {
@@ -740,6 +723,74 @@ function renderUpdate(data) {
             body.appendChild(card);
         }
     }
+}
+
+// What belongs under those cards: that an AI wrote them, and the checks' notes
+function appendNotes(body, data) {
+    const newStories = data.new_stories || [];
+    const updates = data.updates || [];
+    if (newStories.some(s => s.summary_html) || updates.length) {
+        body.appendChild(textEl("p", "Summaries are AI-written from the linked articles.", "text-xs text-gray-500"));
+    }
+    // Statements that don't match the articles, the kind of news (feature 3 J #80a), as text
+    for (const note of Array.isArray(data.answer_notes) ? data.answer_notes : []) {
+        if (typeof note === "string" && note) body.appendChild(textEl("p", note, NOTE_CLASS));
+    }
+}
+
+// The empty update view for a topic. data: a check's result, or just {watch_id, query}
+function showUpdateView(data) {
+    currentUpdate = data;
+    document.getElementById("result").classList.add("hidden");
+    document.getElementById("update-view").classList.remove("hidden");
+    document.getElementById("story-log").classList.add("hidden");
+    document.getElementById("log-btn").textContent = "Story log ▸";
+    document.getElementById("update-title").textContent = `What's new: ${data.query}`;
+}
+
+// Opens a followed topic without checking it (feature 6: its unread results and recap come from the hooks)
+function openTopic(topic) {
+    showUpdateView(topic);
+    document.getElementById("update-window").textContent = "";
+    for (const id of ["update-gap", "update-message"]) document.getElementById(id).classList.add("hidden");
+    document.getElementById("update-body").innerHTML = "";
+    runHooks("updateShown", topic);
+}
+
+function renderUpdate(data) {
+    showUpdateView(data);
+
+    const w = data.window || {};
+    let windowText = `Covers articles published ${formatDate(w.from, true)} – ${formatDate(w.to_approx, true)} UTC `
+        + "(up to the 10 best matches; the news feed runs about 12 hours behind).";
+    if (data.reused) windowText += ` Shown from the last check, ${timeAgo(data.checked_at)}.`;
+    document.getElementById("update-window").textContent = windowText;
+
+    const gapEl = document.getElementById("update-gap");
+    if (w.gap_not_covered) {
+        gapEl.textContent = `Your last check was a while ago: articles published between ${formatDate(w.gap_not_covered.from, true)} `
+            + `and ${formatDate(w.gap_not_covered.to, true)} UTC couldn't be searched.`;
+        gapEl.classList.remove("hidden");
+    } else {
+        gapEl.classList.add("hidden");
+    }
+    const messageEl = document.getElementById("update-message");
+    if (data.message) {
+        messageEl.textContent = data.message;
+        messageEl.classList.remove("hidden");
+    } else {
+        messageEl.classList.add("hidden");
+    }
+
+    const body = document.getElementById("update-body");
+    body.innerHTML = "";
+    // With unread results above it, "Nothing new" would be wrong: the reader hasn't seen those yet (feature 6)
+    if (data.nothing_new && !(Array.isArray(data.unread) && data.unread.length)) {
+        const since = data.previous_check ? ` (${timeAgo(data.previous_check)})` : "";
+        body.appendChild(textEl("p", `Nothing new since your last check${since}.`, "p-4 border rounded-lg bg-white"));
+    }
+
+    appendStories(body, data);
 
     const hidden = data.hidden_repeats || [];
     if (hidden.length) {
@@ -769,17 +820,12 @@ function renderUpdate(data) {
         body.appendChild(box);
     }
 
-    if (newStories.some(s => s.summary_html) || updates.length) {
-        body.appendChild(textEl("p", "Summaries are AI-written from the linked articles.", "text-xs text-gray-500"));
-    }
-    // Statements that don't match the articles, the kind of news (feature 3 J #80a), as text
-    for (const note of Array.isArray(data.answer_notes) ? data.answer_notes : []) {
-        if (typeof note === "string" && note) body.appendChild(textEl("p", note, NOTE_CLASS));
-    }
+    appendNotes(body, data);
     if (data.answer_id && data.can_rate === true) {
         data.ratingTarget = data.ratingTarget || { answerId: data.answer_id };
         body.appendChild(ratingBar(data.ratingTarget));
     }
+    runHooks("updateShown", data);
 }
 
 // ===================== Rating an answer (feature 2, Section J) =====================

@@ -50,13 +50,23 @@ MINUTE_LIMITS = {
     "follow_check": _env_int("RATE_LIMIT_FOLLOW_CHECK", 6),
     "follow": _env_int("RATE_LIMIT_FOLLOW", 5),
     "feedback": _env_int("RATE_LIMIT_FEEDBACK", 10),
+    # Feature 6: the unread badge (one request per page load) and "I've seen these"; Redis only
+    "unread": _env_int("RATE_LIMIT_UNREAD", 20),
+    "read": _env_int("RATE_LIMIT_READ", 30),
+    # A digest sign-up sends an email; confirming and unsubscribing only read and write Redis
+    "digest": _env_int("RATE_LIMIT_DIGEST", 3),
+    "digest_link": _env_int("RATE_LIMIT_DIGEST_LINK", 10),
 }
+# Requests with a wrong scheduler token, per address per minute (feature 6 #14)
+WRONG_TOKENS = _env_int("RATE_LIMIT_WRONG_TOKENS", 5)
 # Chat calls per visitor per day (Pacific, when Gemini's quota resets): a quarter of the 40 the two
 # models allow together, so no visitor can use the whole day's limit (#89). Answers are counted, not
 # attempts: a call Google failed (busy, timeout) isn't held against the visitor.
 DAILY_CHAT_SHARE = _env_int("DAILY_CHAT_SHARE", 10)
 # New followed topics per visitor per day (#94)
 FOLLOWS_PER_DAY = _env_int("FOLLOWS_PER_DAY", 10)
+# Digest sign-ups per visitor per day (feature 6 Q13): each one sends an email to an address they typed
+DIGESTS_PER_DAY = _env_int("DIGESTS_PER_DAY", 3)
 # The largest body the app accepts (#88). The largest real body: a rating with a 1,000-character comment,
 # or a Follow with a 1,000-character topic (C #21 reads up to 1,000), each at most ~6 KB even if every
 # character is JSON-escaped. Bigger bodies get the specific "too long" messages; this only stops floods.
@@ -76,6 +86,10 @@ _DAY_TTL = 2 * 24 * 60 * 60
 # Which bucket and which daily share each route uses. Other routes (the page, static files, reading a
 # followed topic's log, unfollowing) are Redis reads or nothing, and aren't limited.
 _FOLLOW_CHECK = re.compile(r"/api/follow/[^/]+/check")
+_FOLLOW_READ = re.compile(r"/api/follow/[^/]+/read")
+# The scheduler's own routes (feature 6 Q8): not a visitor, so no visitor limits. Its budget stops protect the
+# daily quotas, and a secret token protects the routes
+INTERNAL = "/api/internal/"
 _ROUTES = {
     "/query": ("view", "chat"),
     "/api/timeline": ("view", "chat"),
@@ -83,8 +97,12 @@ _ROUTES = {
     "/api/follow": ("follow", "follows"),
     "/api/feedback": ("feedback", None),
     "/api/feedback/refusal": ("feedback", None),       # Q #123: "Wrongly refused?", the ratings' bucket
+    "/api/follow/unread": ("unread", None),              # feature 6
+    "/api/digest": ("digest", "digests"),
+    "/api/digest/confirm": ("digest_link", None),
+    "/api/digest/unsubscribe": ("digest_link", None),
 }
-_DAILY = {"chat": lambda: DAILY_CHAT_SHARE, "follows": lambda: FOLLOWS_PER_DAY}
+_DAILY = {"chat": lambda: DAILY_CHAT_SHARE, "follows": lambda: FOLLOWS_PER_DAY, "digests": lambda: DIGESTS_PER_DAY}
 _BODY_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 
@@ -97,6 +115,8 @@ def route_of(method: str, path: str) -> tuple[str, str | None] | None:
         return _ROUTES[path]
     if _FOLLOW_CHECK.fullmatch(path):
         return ("follow_check", "chat")
+    if _FOLLOW_READ.fullmatch(path):
+        return ("read", None)
     return None
 
 
@@ -237,8 +257,8 @@ async def check_route(bucket: str, daily: str | None, client: str, state: dict |
             if mode == "enforce":
                 events.record(event)
                 log = f"{daily}: {used} today (limit {share}), client {client}"
-                return (errors.daily_share_used(until_reset, log) if daily == "chat"
-                        else errors.follow_limit(until_reset, log))
+                refusal = {"chat": errors.daily_share_used, "follows": errors.follow_limit, "digests": errors.digest_limit}
+                return refusal[daily](until_reset, log)
             note_event(event)
     return None
 
@@ -284,6 +304,29 @@ async def count_follow(client: str | None):
         return
     day, _ = _day()
     await cache_service.incr_counter(cache_service.limit_key("follows", day, client), _DAY_TTL)
+
+
+async def count_digest(client: str | None):
+    """Feature 6: one digest sign-up for this visitor today (after the confirmation email was sent)."""
+    if client is None or settings.mode("rate_limit") == "off":
+        return
+    day, _ = _day()
+    await cache_service.incr_counter(cache_service.limit_key("digests", day, client), _DAY_TTL)
+
+
+async def check_tokens(address: str) -> errors.AppError | None:
+    """Feature 6 #14: an address that sent several wrong scheduler tokens this minute waits for the next one.
+    Always on (like the body cap): nobody sends these by accident. Fails open without Redis."""
+    window, reset = _minute_window(time.time())
+    tries = await cache_service.get_counter(cache_service.limit_key("token", window, address))
+    if tries is not None and tries >= WRONG_TOKENS:
+        return errors.rate_limited(reset, f"scheduler: {tries} wrong tokens this minute, client {address}")
+    return None
+
+
+async def count_wrong_token(address: str):
+    window, _ = _minute_window(time.time())
+    await cache_service.incr_counter(cache_service.limit_key("token", window, address), 2 * MINUTE)
 
 
 def status() -> str:
@@ -342,7 +385,9 @@ class ClientLimits:
             return await self.app(scope, receive, send)
         client = client_key(client_address(scope))
         state = {"headers": {}, "pending": []}
-        client_token, state_token = _client.set(client), _request.set(state)
+        # The scheduler isn't a visitor: without a client, its builds and chat calls count toward no one's share
+        internal = scope.get("path", "").startswith(INTERNAL)
+        client_token, state_token = _client.set(None if internal else client), _request.set(state)
         try:
             await self._handle(scope, receive, send, client, state)
         finally:
@@ -358,6 +403,11 @@ class ClientLimits:
             if length.isdigit() and int(length) > MAX_BODY_BYTES:
                 return await send_error(errors.request_too_large(f"Content-Length {length} (limit {MAX_BODY_BYTES})"),
                                          scope, receive, send)
+        internal = path.startswith(INTERNAL)
+        if internal:
+            error = await check_tokens(client)
+            if error is not None:
+                return await send_error(error, scope, receive, send)
         route = route_of(method, path)
         if route is not None:
             error = await check_route(*route, client, state)
@@ -384,5 +434,10 @@ class ClientLimits:
             await send(message)
 
         await self.app(scope, receive, send_with_headers)
-        if route is not None and route[1] == "follows" and status["code"] == 200:
-            await count_follow(client)
+        if route is not None and status["code"] == 200:
+            if route[1] == "follows":
+                await count_follow(client)
+            elif route[1] == "digests":
+                await count_digest(client)
+        if internal and status["code"] == 401:
+            await count_wrong_token(client)

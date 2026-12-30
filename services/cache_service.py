@@ -41,7 +41,8 @@ ANSWER_TTL = ARTICLES_TTL
 # A URL purged as poisoned (feature 3 #55) stays out of every build this long: longer than the
 # oldest article GNews returns (7 days, news_fetcher.MAX_LOOKBACK_HOURS), so it can't come back.
 PURGED_TTL = 8 * 24 * 60 * 60
-# A followed topic expires after this long without a check (feature-1 decision #14).
+# A followed topic expires after this long without a visit: the reader opening the page or pressing Check
+# (feature-1 decision #14, changed by feature 6 Q4: automatic checks must not keep a topic alive forever).
 # Exact, not jittered: the page tells the user "30 days".
 WATCH_TTL = 30 * 24 * 60 * 60
 
@@ -83,13 +84,16 @@ def emb_key(model: str, text: str) -> str:
     text_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
     return f"{KEY_VERSION}:emb:{model}:{text_hash}"
 
-def since_key(normalized_query: str, from_hour: str) -> str:
+def since_key(normalized_query: str, from_hour: str, to_hour: str | None = None) -> str:
     """
     A check's article list (feature 1): one per topic and window start hour, so checks of the
     same topic in the same hour share one GNews request. Its own key family, not articles:,
     so no typed query can ever collide with it; from_hour has a fixed length and comes first.
+    A search with an end (feature 6's catch-up) has to_hour too, in the same format: it never shares a
+    result with a check, which runs up to now.
     """
-    return f"{KEY_VERSION}:since:{from_hour}:{normalized_query}"
+    end = f"~{to_hour}" if to_hour else ""
+    return f"{KEY_VERSION}:since:{from_hour}{end}:{normalized_query}"
 
 def answer_key(answer_id: str) -> str:
     return f"{KEY_VERSION}:answer:{answer_id}"
@@ -191,8 +195,8 @@ def _log_ref(normalized_query: str) -> str:
 async def set_articles(normalized_query: str, data: dict):
     await _mset_with_ttl([(articles_key(normalized_query), json.dumps(data))], ARTICLES_TTL)
 
-async def get_since_articles(normalized_query: str, from_hour: str) -> dict | None:
-    [raw] = await _mget([since_key(normalized_query, from_hour)])
+async def get_since_articles(normalized_query: str, from_hour: str, to_hour: str | None = None) -> dict | None:
+    [raw] = await _mget([since_key(normalized_query, from_hour, to_hour)])
     if raw is None:
         return None
     try:
@@ -201,8 +205,8 @@ async def get_since_articles(normalized_query: str, from_hour: str) -> dict | No
         print(f"[WARN] Corrupt check cache entry for topic {_log_ref(normalized_query)} from {from_hour}: {e}")
         return None
 
-async def set_since_articles(normalized_query: str, from_hour: str, data: dict):
-    await _mset_with_ttl([(since_key(normalized_query, from_hour), json.dumps(data))], ARTICLES_TTL)
+async def set_since_articles(normalized_query: str, from_hour: str, data: dict, to_hour: str | None = None):
+    await _mset_with_ttl([(since_key(normalized_query, from_hour, to_hour), json.dumps(data))], ARTICLES_TTL)
 
 
 # --- Answers shown to the user (feature 1: what V1 said, for Follow) ---
@@ -302,7 +306,8 @@ async def get_watch(watch_id: str) -> dict | None:
         return None
 
 async def set_watch(watch_id: str, snapshot: dict):
-    """Saves the snapshot and restarts its 30-day expiry. Raises WatchStoreUnavailable on failure."""
+    """Saves a new topic's snapshot, for 30 days. A check saves through schedule_store.save_check instead,
+    with its result and without touching the expiry. Raises WatchStoreUnavailable on failure."""
     if not is_valid_id(watch_id):
         raise ValueError(f"invalid watch id: {watch_id!r}")
     await _watch_call("write", lambda c: c.set(watch_key(watch_id), json.dumps(snapshot), ex=WATCH_TTL))

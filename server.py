@@ -21,6 +21,7 @@ import time
 # --- Our Services ---
 # observability first: it decides whether traces are sent before any model is called
 from services import observability
+from services import api_digest, api_recap, api_scheduler, api_updates
 from services import cache_service, errors, feedback_service, follow_service, model_versions, rag_service, rerank_service, safety
 from services.errors import AppError
 from services.pipeline_service import get_pipeline_data, build_time
@@ -362,6 +363,11 @@ async def api_follow_log(watch_id: str):
 @app.delete("/api/follow/{watch_id}")
 async def api_unfollow(watch_id: str):
     return await follow_service.unfollow(watch_id)
+
+# --- The scheduler, unread results, the digest and the weekly recap (feature 6) ---
+# Each module has its own router, so each could be built on its own.
+for _module in (api_scheduler, api_updates, api_digest, api_recap):
+    app.include_router(_module.router)
 
 # --- Rating an answer (feature 2, Section J): services/feedback_service.py ---
 

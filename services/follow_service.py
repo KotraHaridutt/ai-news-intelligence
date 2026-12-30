@@ -1,7 +1,7 @@
 import asyncio
 from datetime import datetime
 
-from services import cache_service, errors, observability
+from services import cache_service, errors, observability, schedule_store
 from services import novelty_service as nov
 from services.cache_service import WatchStoreUnavailable
 from services.fact_check_service import run_fact_check
@@ -23,6 +23,8 @@ REUSE_MINUTES = 30
 _checks_inflight: dict[str, asyncio.Task] = {}
 # Which trace started each running check: a request that joins it links to that trace (feature 2, #24)
 _checks_started_by: dict[str, dict | None] = {}
+# Who asked for each running check: "manual" (the button), "auto" (the scheduler) or "catch_up" (feature 6)
+_checks_source: dict[str, str] = {}
 
 RETRY_MESSAGE = "Couldn't check the new articles on stories you've seen. Check again to retry."
 # Gemini's filter blocked the fact check (feature 3 #48): new stories are listed without a summary,
@@ -100,6 +102,8 @@ async def follow(query: str, answer_ids: dict) -> dict:
     watch_id = cache_service.new_id()
     try:
         await cache_service.set_watch(watch_id, snapshot)
+        # On the scheduler's list, with an empty history (feature 6 #11)
+        await schedule_store.visit([watch_id], force=True)
     except WatchStoreUnavailable as e:
         raise errors.follow_unavailable(str(e)) from e
     print(f"[INFO] FOLLOW '{key}' as {watch_id}: {len(snapshot['stories'])} stories, "
@@ -118,8 +122,19 @@ async def _load(watch_id: str) -> dict:
         raise errors.watch_not_found(f"watch {watch_id!r} unknown, expired or malformed")
     return snapshot
 
+async def _visited(watch_id: str):
+    """
+    The reader opened or checked this topic (feature 6 #9, #11): it lives 30 more days and stays on the
+    scheduler's list. An unknown id is left to _load, which has the message for it.
+    """
+    try:
+        await schedule_store.visit([watch_id])
+    except WatchStoreUnavailable as e:
+        raise errors.follow_unavailable(str(e)) from e
+
 async def story_log(watch_id: str) -> dict:
     snapshot = await _load(watch_id)
+    await _visited(watch_id)
     return {
         "watch_id": watch_id,
         "query": snapshot["query"],
@@ -133,6 +148,9 @@ async def story_log(watch_id: str) -> dict:
 async def unfollow(watch_id: str) -> dict:
     try:
         await cache_service.delete_watch(watch_id)
+        # Its history, badge, recaps and place on the scheduler's list. After the topic itself, so a check
+        # running right now can't save anything more (save_check needs the topic to exist)
+        await schedule_store.forget(watch_id)
     except WatchStoreUnavailable as e:
         raise errors.follow_unavailable(str(e)) from e
     return {"watch_id": watch_id, "deleted": True}
@@ -140,18 +158,31 @@ async def unfollow(watch_id: str) -> dict:
 
 # --- Check ---
 
-async def check(watch_id: str) -> dict:
+async def check(watch_id: str, source: str = "manual", window: dict | None = None) -> dict:
     """
     "Check for updates". Each story's text becomes HTML through the output guard (feature 3 I), with
     only that story's own articles as links. One check per followed topic at a time; a second request
     gets the first one's result.
+
+    source (feature 6 #10): "manual" is the reader's button. It counts as a visit, and its answer also has
+    "unread": the stored results the reader hasn't seen, so "Nothing new" never hides this morning's news
+    (#12). "auto" (the scheduler) and "catch_up" (its search of a past `window`) always search, count as no
+    visit, and leave their result unread.
     """
+    if source == "manual":
+        await _visited(watch_id)
     async with observability.span("check", inputs={"watch": observability.short_hash(watch_id)}) as run:
+        run.add_metadata({"source": source})
         task = _checks_inflight.get(watch_id)
+        while task is not None and (_checks_source.get(watch_id) == "catch_up") != (source == "catch_up"):
+            # A catch-up searches other days than a check, so neither can use the other's result: wait, then run
+            await asyncio.wait([task])
+            task = _checks_inflight.get(watch_id)
         if task is None:
             # Created inside this span, so the check's own spans are traced under this request
-            task = asyncio.create_task(_check(watch_id))
+            task = asyncio.create_task(_check(watch_id, source, window))
             _checks_inflight[watch_id] = task
+            _checks_source[watch_id] = source
             _checks_started_by[watch_id] = observability.current_trace()
             task.add_done_callback(lambda t: _on_check_done(watch_id, t))
         else:
@@ -162,12 +193,27 @@ async def check(watch_id: str) -> dict:
         result = await asyncio.shield(task)
         run.add_outputs({key: len(result[key]) for key in ("new_stories", "updates", "hidden_repeats", "unreadable")}
                         | {"nothing_new": result["nothing_new"], "reused": result["reused"]})
-        return result
+        return {**result, **await _unread_besides(watch_id, result)} if source == "manual" else result
+
+async def _unread_besides(watch_id: str, result: dict) -> dict:
+    """
+    "unread": the stored results the reader hasn't seen, besides the one this answer already shows;
+    "entry_id": which entry that one is (None when it had nothing new). The check itself is saved by now,
+    so a failed read doesn't fail it: unread is then None, and the page says it couldn't be loaded.
+    """
+    try:
+        entries = await schedule_store.history(watch_id)
+    except WatchStoreUnavailable as e:
+        print(f"[WARN] CHECK {watch_id}: unread results couldn't be read: {e}")
+        return {"unread": None, "entry_id": None}
+    shown = next((e["id"] for e in entries if e["result"].get("checked_at") == result["checked_at"]), None)
+    return {"unread": [e for e in entries if e["unread"] and e["id"] != shown], "entry_id": shown}
 
 def _on_check_done(watch_id, task):
     if _checks_inflight.get(watch_id) is task:
         del _checks_inflight[watch_id]
         _checks_started_by.pop(watch_id, None)
+        _checks_source.pop(watch_id, None)
     if not task.cancelled():
         task.exception()
 
@@ -264,18 +310,27 @@ def _response(watch_id, snapshot, merged, data, articles, classified, result, id
     }
 
 
-async def _check(watch_id: str) -> dict:
+def _search_total(data: dict) -> dict | None:
+    """How many articles GNews had for this check's window, when the build says so (feature 6 H): the
+    catch-up search picks the week's busiest day from these."""
+    if data.get("total_articles") is None:
+        return None
+    return {"from": data["window"]["from"], "to": data["window"]["to_approx"], "total": data["total_articles"]}
+
+
+async def _check(watch_id: str, source: str = "manual", window: dict | None = None) -> dict:
     snapshot = await _load(watch_id)
     now = build_time()
 
     last = snapshot.get("last_result")
-    if last and _minutes_between(snapshot["last_checked_at"], now) < REUSE_MINUTES:
+    # Only for the reader's button: the scheduler has its own marks for what was already done
+    if source == "manual" and last and _minutes_between(snapshot["last_checked_at"], now) < REUSE_MINUTES:
         observability.add_tags("reused_result")
         print(f"[INFO] CHECK {watch_id}: last check {snapshot['last_checked_at']} is under {REUSE_MINUTES} min old, its result reused")
         return {**last, "reused": True}
 
     # GNews and Gemini errors (AppError) go straight to the page; nothing is saved
-    data = await get_pipeline_data(snapshot["query"], since=snapshot["last_fetch_at"])
+    data = await get_pipeline_data(snapshot["query"], since=snapshot["last_fetch_at"], **({"window": window} if window else {}))
     articles, vectors = data["articles"], data["article_vectors"]
     with observability.span("novelty.classify", inputs={"articles": len(articles), "known_stories": len(snapshot["stories"]),
                                                        "seen_urls": len(snapshot["seen_urls"])}) as run:
@@ -301,16 +356,25 @@ async def _check(watch_id: str) -> dict:
     if rendered or result.get("rejected"):
         await output.record("update", rendered, text="\n".join(result["texts"].values()), extra=result.get("rejected") or [])
     response.update(await _rating_record(snapshot["query"], now))
-    merged["last_result"] = response
+    if source == "catch_up":
+        # It searched days that are over. Moving "searched up to here" would make the next check skip
+        # the newest articles, and its result isn't the answer to "what's new since my last check"
+        merged.update({key: snapshot[key] for key in ("last_fetch_at", "last_checked_at")})
+    else:
+        merged["last_result"] = response
 
-    # Saved before anything is shown: a result that isn't saved would be "new" again next time
+    # Saved before anything is shown: a result that isn't saved would be "new" again next time. The result
+    # goes into the history in the same write that marks its articles as seen (feature 6 #8)
     try:
-        await cache_service.set_watch(watch_id, merged)
+        saved = await schedule_store.save_check(watch_id, merged, response, source, now=schedule_store.parse(now),
+                                                total=None if source == "catch_up" else _search_total(data))
     except WatchStoreUnavailable as e:
         raise errors.check_not_saved(str(e)) from e
+    if saved is None:
+        raise errors.watch_not_found(f"watch {watch_id!r} expired or was unfollowed during a {source} check; nothing saved")
 
     decisions = ", ".join(f"{d['outcome']}{'' if d['distance'] is None else ' %.3f' % d['distance']}" for d in classified["decisions"])
-    print(f"[INFO] CHECK {watch_id} '{privacy.for_log(snapshot['query'])}' from {data['window']['from']}: {data['articles_found']} found, "
+    print(f"[INFO] CHECK ({source}) {watch_id} '{privacy.for_log(snapshot['query'])}' from {data['window']['from']}: {data['articles_found']} found, "
           f"{len(articles)} readable; {len(response['new_stories'])} new, {len(response['updates'])} updates, "
           f"{len(response['hidden_repeats'])} hidden repeats, {len(response['unreadable'])} unreadable [{decisions}]")
     return response
