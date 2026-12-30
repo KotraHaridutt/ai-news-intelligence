@@ -76,7 +76,7 @@ async def digest_unsubscribe(request: Request):
     try:
         return await digest_service.unsubscribe(token)
     except WatchStoreUnavailable as e:
-        raise _unavailable(e) from e
+        raise errors.digest_not_stopped(f"digest: {e}") from e
 
 
 @router.get("/api/digest/unsubscribe")

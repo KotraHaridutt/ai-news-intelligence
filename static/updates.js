@@ -54,11 +54,15 @@
     }
 
     // The badge opens the topic's unread results; the row says when the scheduler last looked
-    onPage("followingRow", (entry, li) => {
+    onPage("followingRow", (entry, li, statusEl) => {
         if (entry.expired) return;
         const counts = unreadCounts[entry.watch_id];
         if (!counts) return;
-        if (counts.last_auto_at) li.appendChild(textEl("span", `last auto-check ${timeAgo(counts.last_auto_at)}`, "text-gray-500"));
+        if (counts.last_auto_at) {
+            // "not checked yet" is about the reader's own checks, and would contradict this
+            if (!entry.last_checked_at) li.removeChild(statusEl);
+            li.appendChild(textEl("span", `last auto-check ${timeAgo(counts.last_auto_at)}`, "text-gray-500"));
+        }
         if (counts.items > 0) {
             const badge = textEl("button", `${counts.items} new`,
                 "px-2 border border-blue-200 rounded bg-blue-50 text-blue-800 text-xs font-semibold hover:underline");
@@ -67,6 +71,13 @@
             badge.setAttribute("aria-label", `${counts.items} new for ${entry.query}: show`);
             badge.onclick = () => openUnread(entry.watch_id);
             li.appendChild(badge);
+        } else if (counts.entries > 0) {
+            // Nothing new to count, but something to say: articles that couldn't be read, or days not searched
+            const note = textEl("button", "See note", "text-blue-700 hover:underline");
+            note.setAttribute("type", "button");
+            note.setAttribute("aria-label", `See note for ${entry.query}`);
+            note.onclick = () => openUnread(entry.watch_id);
+            li.appendChild(note);
         }
     });
 
@@ -122,7 +133,7 @@
             if (data.unread.length) {
                 drawUnread(box, data.unread);
                 box.appendChild(textEl("h3", "From this check", "font-semibold"));
-                if (data.nothing_new) box.appendChild(textEl("p", "This check found nothing beyond the updates above.", "text-sm text-gray-600"));
+                if (data.nothing_new) box.appendChild(textEl("p", data.unread.some(itemsIn) ? "This check found nothing beyond the updates above." : "This check found nothing new.", "text-sm text-gray-600"));
             }
             // entry_id: this check's own result. It's unread too when the scheduler's check answered this click
             whenSeen(data, [...data.unread.map(e => e.id), data.entry_id], box);
@@ -162,7 +173,7 @@
     // Newest first, under a heading per day (UTC, like every date on this page)
     function drawUnread(box, entries) {
         const total = entries.reduce((sum, e) => sum + itemsIn(e), 0);
-        box.appendChild(textEl("p", `Found while you were away (${total} new)`, "font-semibold"));
+        box.appendChild(textEl("p", total ? `Found while you were away (${total} new)` : "Nothing new while you were away, but please note:", "font-semibold"));
         let day = null;
         for (const entry of [...entries].sort((a, b) => entryNumber(b.id) - entryNumber(a.id))) {
             const result = entry.result || {};
@@ -172,6 +183,11 @@
             }
             const found = entry.source === "catch_up" ? "Found by a weekly catch-up" : "Found by an automatic check";
             box.appendChild(textEl("p", `${found}, ${timeAgo(entry.at)}`, "text-xs text-gray-500"));
+            const gap = (result.window || {}).gap_not_covered;
+            if (gap) {
+                box.appendChild(textEl("p", `Articles published between ${formatDate(gap.from, true)} and ${formatDate(gap.to, true)} UTC `
+                    + "couldn't be searched: the check before this one was too long ago.", NOTE_CLASS));
+            }
             appendStories(box, result);
             if ((result.unreadable || []).length) {
                 // The next check searches from here on, so this is the only place these are ever shown
@@ -220,7 +236,7 @@
     // Takes the badge off. If the counts already knew a newer entry than the one shown, they are asked for again
     function setRead(watchId, number) {
         const counts = unreadCounts[watchId];
-        if (!counts || !counts.items) return;
+        if (!counts || !(counts.items || counts.entries)) return;
         if (entryNumber(counts.up_to) > number) return void loadUnread();
         unreadCounts[watchId] = { ...counts, entries: 0, items: 0, up_to: null };
         renderFollowing();
@@ -233,6 +249,7 @@
     async function startUnread() {
         while (busy) await new Promise(resolve => setTimeout(resolve, 200));
         if (followed.length) await loadUnread();
+        if (topicToOpen) openUnread(topicToOpen);             // from a digest's "Open this topic"
     }
 
     startUnread();

@@ -29,7 +29,8 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
-MAX_REQUESTS = 40               # units asked for in one run; "waiting" answers don't count
+MAX_REQUESTS = 40               # units asked for in one job; "waiting" answers don't count
+DIGEST_REQUESTS = 100           # one message each, and the app sends 90 a day at most
 MAX_SECONDS = 25 * 60           # the whole run, waking the app included
 WAKE_SECONDS = 180              # Render's free plan needs about a minute to start a sleeping app
 WAKE_TIMEOUT = 60
@@ -137,7 +138,7 @@ class Run:
         self.base, self.token, self.slot = base, token, slot
         self.request, self.clock, self.sleep, self.say = request, clock, sleep, say
         self.deadline = clock() + MAX_SECONDS
-        self.requests = 0
+        self.requests = self.total = 0          # in this job, in this run
         self.problems: list[str] = []
 
     def left(self) -> float:
@@ -175,9 +176,10 @@ class Run:
         """One answer from the app, retried after the failures that pass by themselves. A retry can't do a unit
         twice: the app locks the topic it works on and marks it done."""
         for wait in (*RETRY_WAITS, None):
-            if self.requests >= MAX_REQUESTS:
+            if self.requests >= (DIGEST_REQUESTS if job == "digest" else MAX_REQUESTS):
                 raise OutOfTime
             self.requests += 1
+            self.total += 1
             status, answer = self.ask(NEXT_PATH, {"job": job, "slot": self.slot}, REQUEST_TIMEOUT)
             if status == 200 and answer is not None:
                 if answer.get("status") not in STATUSES:
@@ -191,15 +193,16 @@ class Run:
             self.say(f"  {named(status)}: trying again in {wait} s")
             self.pause(wait)
 
-    def job(self, job: str) -> bool:
-        """Asks until the job is finished. False when a free limit stopped it."""
-        worked = failed = 0
+    def job(self, job: str):
+        """Asks until the job is finished, or a free limit stopped it."""
+        worked = failed = self.requests = 0
         try:
             while True:
                 answer = self.unit(job)
                 state = answer["status"]
                 if state == "waiting":
                     self.requests -= 1
+                    self.total -= 1
                     self.pause(wait_of(answer))
                 elif state == "worked":
                     worked += 1
@@ -208,12 +211,11 @@ class Run:
                 elif state == "stopped":
                     reason = answer.get("reason")
                     self.say(f"{job}: stopped to protect a free limit ({reason if reason in REASONS else 'other'})")
-                    return False
+                    return
                 else:
-                    return True
+                    return
         except JobError as e:
             self.problems.append(f"{job}: {e}")
-            return True
         finally:
             self.say(f"{job}: {worked} worked, {failed} failed")
             # One bad site or a busy minute happens on a normal day and the app tries again. Nothing but
@@ -230,14 +232,12 @@ class Run:
             if dry_run:
                 self.say("Dry run: no job was asked for.")
                 return 0
-            limited = False
+            # Every job is asked for, also after one was stopped: a recap needs no news search, for example. The
+            # app knows each job's limits and answers "stopped" at once
             for job in jobs:
-                if limited and job != "digest":             # the digest uses none of the limited services
-                    self.say(f"{job}: skipped")
-                    continue
-                limited = not self.job(job) or limited
+                self.job(job)
         except OutOfTime:
-            self.problems.append(f"Ended with work left, after {self.requests} requests and "
+            self.problems.append(f"Ended with work left, after {self.total} requests and "
                                  f"{(MAX_SECONDS - max(0, self.left())) / 60:.0f} minutes. The next run in this slot continues.")
         except RunError as e:
             self.problems.append(str(e))

@@ -28,6 +28,9 @@ This project automates that work:
 | **Related links** | The biggest stories first (with how many articles covered each), then the most relevant unique stories, one link per story |
 | **Source citations** | Every response lists the articles its answer was generated from, with their dates |
 | **Follow a topic** | "Check for updates" shows only what the report you read (and every check since) didn't contain: new stories with short summaries, new facts on known stories, or "Nothing new". Repeats are hidden but listed, blocked pages are listed, and a story log keeps every story the topic has had |
+| **Automatic checks** | Followed topics are checked every morning. The Following list shows how much is new ("3 new"), and what was found while you were away stays there until you've seen it |
+| **Weekly recap** | On Sunday evening, each followed topic with news gets a short summary of its week, how its stories developed and what's still open, with links |
+| **Daily digest** | The new results by email, if you ask for it: confirmed with one click, stopped with one click. Nothing is sent on a day without news |
 | **Rate an answer** | 👍 / 👎 under each view and each check, with an optional comment after 👎. The rating goes onto the trace that wrote the answer, and every 👎 lands in a review queue |
 
 In the page, the report, timeline and contradictions are three tabs over the same topic. Timeline and Contradictions load on their first click and are kept until the next search, so switching between views costs nothing. **Follow this topic** under the report adds it to a Following list kept in your browser (no account); a link moves a followed topic to another browser.
@@ -85,6 +88,40 @@ flowchart TD
 4. **The LLM only judges facts.** One structured call per check, and only when there are unseen articles, asks: for each story, what in these articles was *not* already told? A known story gets only its new facts; a new story gets a summary without them; `null` hides it as a repeat. In a live run, an article re-reporting a V1 story a day later came back with only the facts V1 hadn't told; two other outlets' copies of one new event came back hidden or with only their extra facts.
 5. **Saved before shown.** The result is stored before it is returned, so nothing shown can come back as "new". A check within 30 minutes returns the stored result; a check with nothing unseen costs no AI call.
 
+### Automatic checks, recap and digest
+
+```mermaid
+sequenceDiagram
+    participant T as Timer
+    participant G as GitHub Actions
+    participant A as App
+    participant R as Redis
+    T->>G: start the run
+    G->>A: wake up, is the token right?
+    loop one topic at a time, until "finished" or "stopped"
+        G->>A: next one, please
+        A->>R: enough of today's free calls left? lock the topic that waited longest
+        A->>A: the same check as the button
+        A->>R: result, seen articles and badge in one write, then "done"
+        A-->>G: counts only
+    end
+    G->>A: next digest, please
+    A->>A: email each subscriber who has something new
+```
+
+| When (UTC) | What runs |
+|---|---|
+| Every day 01:30 | Up to 8 topics, the longest wait first, then the digests |
+| Sunday 13:30 | A second search of the busiest day for up to 4 topics, the weekly recaps, then the digests |
+| Monday 01:30 | First last week's recaps that failed or had no place, then the daily run |
+
+- **The free server sleeps, so the timer lives outside it.** cron-job.org starts the GitHub workflow on time and GitHub's own schedule is the backup an hour later. `scripts/run_schedule.py` asks the app for one piece of work after another, so no request runs longer than one topic takes.
+- **Running twice is safe, and so is a crash.** Every topic, recap and message is marked done for its time slot. A result and the articles it makes "seen" are saved in one transaction, so nothing is lost and nothing comes twice. The mark for an email is set before it is sent: after an unclear answer it is sent once more with the same idempotency key, and then left.
+- **Visitors come first.** Before each topic the real counters are read. The run stops when 12 Gemini calls are left, after 80 of the day's 100 searches, or at 6,000 of the day's 10,000 Clef neurons (8,000 for recaps). A counter that can't be read means stop.
+- **Checks pause 14 days after your last visit** and go on when you come back; days that couldn't be searched in between are named, not skipped silently.
+- **The recap reads stored results, it doesn't search.** One Gemini call per topic and week rewrites what the checks found. Every development keeps its own links and dates, which come from the code; with a single result there is nothing to sum up, so the code writes the recap without AI.
+- **Off by default.** Without `SCHEDULER_TOKEN` the routes answer 404 and the page shows none of it.
+
 ### Caching
 
 Steps 1–4 are cached in Redis ([Upstash](https://upstash.com/)), outside the app process, so cached work survives restarts and deploys:
@@ -97,6 +134,12 @@ Steps 1–4 are cached in Redis ([Upstash](https://upstash.com/)), outside the a
 | `v1:since:<hour>:<query>` | A check's article list for a window (shared by checks of a topic in the same hour) | 2 h |
 | `v1:answer:<answer_id>` | An answer shown on the page (query, view, markdown, `built_at`), so Follow can store what it said | 2 h |
 | `v1:watch:<watch_id>` | A followed topic: its stories (float16 vectors), seen URLs, "already told" text, last result | 30 days after the last visit |
+| `v1:hist:<watch_id>`, `v1:head:<watch_id>` | The results of the last 8 days (14 at most), and their counts for the badge | Same |
+| `v1:visit:<watch_id>` | The last visit, and up to where the results were read | Same |
+| `v1:recap:<watch_id>:<week>` | A weekly recap | 30 days |
+| `v1:watches`, `v1:digests` | Which topics and digests exist, by when their turn was last | No expiry; an entry goes with its topic or digest |
+| `v1:sched:…` | Locks (3 min), "done" marks (3 days) and a run's counts (14 days) | See left |
+| `v1:digest:<id>`, `v1:digest:addr:<hash>` | A digest: the address, its topics, whether it was confirmed. The address is in no key | 24 h until confirmed, then 30 days after the last visit |
 
 - **A cache hit** rebuilds the FAISS index from cached page text and vectors, with no GNews call, scraping or embedding (about 1.5 s in testing, against about 28 s for a full build).
 - **Page text and vectors are shared across queries**, keyed by URL and by text hash, so a new query that returns articles seen before only scrapes and embeds what's new. Identical wire copies are embedded once.
@@ -175,6 +218,23 @@ Returns `query`, `analysis_html`, `cited_sources`, `answer_id` and `time_taken`.
 | `POST /api/follow/{watch_id}/check` | What's new since the last check (the stored result within 30 min) | 1 request (0 if shared or reused) / 0 or 1 call |
 | `GET /api/follow/{watch_id}` | The story log and the last result | no / no |
 | `DELETE /api/follow/{watch_id}` | Stop following | no / no |
+| `POST /api/follow/unread` `{"watch_ids"}` (50 at most) | How much is unread per topic, for the badges. Counts as a visit | no / no |
+| `GET /api/follow/{watch_id}/history` | The stored results, each with `unread` | no / no |
+| `POST /api/follow/{watch_id}/read` `{"up_to": "h12"}` | Marks results as read | no / no |
+| `GET /api/follow/{watch_id}/recap` | The latest weekly recap (`null` while the scheduler is off) | no / no |
+
+### The daily digest
+
+| Endpoint | Does |
+|---|---|
+| `GET /api/digest/status` | `{"enabled": true}` when a mail service and the scheduler are set up. Otherwise the page doesn't offer it |
+| `POST /api/digest` `{"address", "watch_ids"}` (50 topics at most) | Sends a confirmation email. The answer is the same for a known address |
+| `POST /api/digest/confirm` `{"token"}` | Starts the digest |
+| `POST /api/digest/unsubscribe` `{"token"}` | Stops it and deletes the address. Also takes a mail app's one-click unsubscribe |
+
+### The scheduler (secret token)
+
+`POST /api/internal/scheduler/next` `{"job": "daily" | "catch_up" | "recap" | "digest", "slot": "2027-01-04-am"}` does one piece of work and answers `{"status", "remaining", "reason", "wait"}`; `GET /api/internal/scheduler/status` gives the last run's counts. Both need `Authorization: Bearer <SCHEDULER_TOKEN>` and never name a topic or an address.
 
 ### `POST /api/feedback`: rate an answer
 
@@ -220,6 +280,9 @@ A check returns:
 | `409` | Follow: the report's article list expired or was rebuilt since the report (or the answer belongs to another topic) | This report is more than 2 hours old. Analyze the topic again, then follow it. |
 | `404` | A followed topic that expired (30 days without a visit) or an incomplete link | This followed topic has expired after 30 days without a visit, or the link is incomplete. Follow it again to start a new history. |
 | `503` | Following without Redis; or a check that worked but couldn't be saved (it isn't shown) | Following topics is unavailable right now. You can still analyze topics as usual. |
+| `400` / `429` / `502` | Digest: the address doesn't look right, no topic or more than 50; a confirmation was already sent today; the email couldn't be sent | That email address doesn't look right. Please check it. |
+| `410` | Digest: a confirmation link that expired (24 hours) or was replaced by a newer one | This link has expired. Sign up again to get a new one. |
+| `404` | No weekly recap yet | The next weekly recap for this topic comes on Sunday evening, if there's news. |
 | `422` / `404` / `503` | Reporting a refusal as wrong: an unreadable report; a refusal older than 2 hours; Redis, tracing or LangSmith unavailable | This refusal can't be reported any more: refusals can be reported for 2 hours. Try your topic again to report it. |
 | `422` / `404` / `409` / `503` | Rating: an unreadable rating or a comment over 1,000 characters; an answer older than 2 hours; an answer whose trace wasn't sent; Redis, tracing or LangSmith unavailable | Couldn't save your feedback right now. Please try again in a minute. |
 
@@ -285,6 +348,23 @@ For reranking, also set `RERANK_MODE=on`, `RERANK_ENGINE=cohere` and `COHERE_API
 For the safety checks, set `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_AI_GATEWAY_ID` (`render.yaml` asks for them; see [LLM safety](#llm-safety)). Without them every meaning-based check uses the embedding fallback or fails open. Guards start in `monitor`; set `SAFETY_<CHECK>=enforce` in Render's environment to let one act.
 
 For tracing in production, also set `LANGSMITH_API_KEY` (`render.yaml` asks for it and sets `LANGSMITH_TRACING=true`, `APP_ENV=prod`, project `ai-news-prod`). After the first traced request, run `scripts/setup_review_queue.py --project ai-news-prod` and `scripts/setup_monitoring.py --project ai-news-prod`, then create the five alerts it prints in the LangSmith UI.
+
+### Automatic checks and the digest (optional)
+
+1. Make a secret: `python -c "import secrets; print(secrets.token_urlsafe(32))"`. Set it as `SCHEDULER_TOKEN` on Render and as a repository secret on GitHub, with `APP_URL` (`https://<your-app>.onrender.com`).
+2. Under **Actions → Auto-checks → Run workflow**, tick **Dry run**: it wakes the app and checks the token, and starts no work.
+3. Add the timer on cron-job.org (address, headers and body are at the top of [`scheduler.yml`](.github/workflows/scheduler.yml)). GitHub's own schedule runs an hour later as the backup.
+4. For the digest: verify a domain at [Resend](https://resend.com/), switch its click and open tracking off (it rewrites links), and set `DIGEST_CHANNEL=email`, `RESEND_API_KEY` and `DIGEST_FROM` on Render.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `SCHEDULER_TOKEN` | not set: everything is off | Starts a run; 32 characters or more |
+| `SCHEDULER_TOPICS_PER_RUN` | 8 | Topics (and recaps) per run |
+| `SCHEDULER_CHAT_RESERVE` | 12 | Gemini calls a day always left for visitors |
+| `SCHEDULER_NEURON_STOP`, `SCHEDULER_RECAP_NEURON_STOP` | 6000, 8000 | Clef neurons a day after which no check / no recap starts |
+| `SCHEDULER_ACTIVE_DAYS` | 14 | Automatic checks pause this many days after the last visit |
+| `DIGEST_CHANNEL`, `RESEND_API_KEY`, `DIGEST_FROM` | not set: no digest | The mail service |
+| `DIGEST_BASE_URL` | `RENDER_EXTERNAL_URL` | The app's address in the emails' links |
 
 ---
 
@@ -395,7 +475,10 @@ Names in topics and answers are never touched: public figures are what news is a
 | Your browser (`localStorage`) | Your followed topics (topic, watch id) | Until you unfollow or clear site data | Unfollow, or clear the site's data |
 | Redis: article list per topic | The topic (as the key) and the articles found | 2 hours | Expires |
 | Redis: answers | The topic, the view, the answer text, which trace wrote it | 2 hours | Expires |
-| Redis: followed topic | The topic, the report and updates already shown, the story log | 30 days after the last visit | **Unfollow** deletes it at once |
+| Redis: followed topic | The topic, the report and updates already shown, the story log, the results of the last 8 days, when you last visited, the weekly recaps | 30 days after the last visit (a recap: 30 days) | **Unfollow** deletes it at once |
+| Redis: daily digest (only if you sign up) | **Your email address**, the chosen topics, when it was confirmed. No key or log line contains the address | Unconfirmed: 24 hours. Then 30 days after the last visit to one of its topics | **Stop this digest** in every email deletes it at once, or it expires |
+| Resend (only if you sign up) | Your address and the emails sent to it | As long as Resend's free plan keeps its email log | Deleted by the operator, or expires there |
+| GitHub Actions log (public) | An automatic run's counts and status numbers. No topic, no address | 90 days | Expires |
 | Redis: scraped pages | Article text from news sites, with its source and fetch time | 36 hours | Expires; `scripts/purge_url.py` removes one page everywhere |
 | Redis: embeddings and safety verdicts | Vectors of article chunks and topics; Clef's scores. Keyed by a hash of the text: no text is stored | 7 days | Expires |
 | Redis: usage counters | Calls and neurons per day: no text | 2 days | Expires |
@@ -404,13 +487,13 @@ Names in topics and answers are never touched: public figures are what news is a
 | Cloudflare AI Gateway logs | Every Clef request and reply: the topic (personal data removed), comments (tagged), article chunks, answer sentences | No time limit: each gateway has a storage cap, and when it's full it either deletes the oldest logs or stops saving (set in the gateway) | Deleted in the gateway; `cf-aig-collect-log-payload: false` would keep only metadata |
 | Render logs | One line per request step: topics (personal data tagged), errors, `[SAFETY]` lines (scores and hashes, no text) | 7 days (Hobby workspace) | Expires |
 
-There are no accounts, and the app stores no IP address. Render's own request logs can show the visitor's address, for the same 7 days.
+There are no accounts, and the app stores no IP address. An email address is stored only for the digest, after you type it in. Render's own request logs can show the visitor's address, for the same 7 days.
 
 ## What the page allows
 
-Every response carries a Content-Security-Policy: the page runs only its own script (`static/app.js`) and stylesheet (`static/tailwind.css`), loads nothing from other sites, talks only to this server and can't be framed (plus `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`). An answer is written from scraped pages, so this is the last layer: even HTML that got past the server couldn't run a script or send data to another site through an image. FastAPI's `/docs` and `/redoc` get the headers without the CSP.
+Every response carries a Content-Security-Policy: the page runs only its own scripts (`static/*.js`) and stylesheet (`static/tailwind.css`), loads nothing from other sites, talks only to this server and can't be framed (plus `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`). An answer is written from scraped pages, so this is the last layer: even HTML that got past the server couldn't run a script or send data to another site through an image. FastAPI's `/docs` and `/redoc` get the headers without the CSP.
 
-The CSS is built once with Tailwind's standalone CLI (pinned v3.4.17, checksum-verified, downloaded into `.local/tools/`; no Node). After adding or changing Tailwind classes in `templates/index.html` or `static/app.js`:
+The CSS is built once with Tailwind's standalone CLI (pinned v3.4.17, checksum-verified, downloaded into `.local/tools/`; no Node). After adding or changing Tailwind classes in `templates/index.html` or `static/*.js`:
 
 ```bash
 python scripts/build_css.py            # rebuilds static/tailwind.css: commit it
@@ -433,6 +516,13 @@ ai-news-intelligence/
 │   ├── novelty_service.py       # Following: a topic's snapshot; seen / update / related / new; merge; story log
 │   ├── fact_check_service.py    # Following: the one structured LLM call that keeps only facts not already told
 │   ├── follow_service.py        # Following: Follow, Check, story log, unfollow
+│   ├── scheduler_service.py     # Automatic checks: one topic, recap or digest per call, inside the daily limits
+│   ├── schedule_store.py        # Stored results, unread marks, the queue of topics, locks and "done" marks
+│   ├── catchup_service.py       # Sunday's second search of a topic's busiest day
+│   ├── recap_service.py         # The weekly recap
+│   ├── digest_service.py        # The daily digest: sign-up, confirmation, writing and sending, stop
+│   ├── channels.py              # The mail service (Resend)
+│   ├── api_*.py                 # The routes of feature 6
 │   ├── observability.py         # LangSmith: setup, redaction, spans, request totals, feedback queue
 │   ├── usage.py                 # Tokens, cost, the daily Gemini quota counter
 │   ├── prompts.py               # The prompts, their versions, the Prompt Hub mirror
@@ -440,9 +530,11 @@ ai-news-intelligence/
 │   ├── online_checks.py         # Those checks on every live answer, as trace feedback
 │   └── feedback_service.py      # 👍 / 👎 on an answer's trace, the review queue
 ├── evals/                       # Eval data, datasets, judges, calibration, the experiment runner, judge_yesterday
-├── scripts/                     # Prompt Hub mirror, review queue, dashboards and alerts setup, build_css.py
+├── scripts/                     # Prompt Hub mirror, review queue, dashboards and alerts setup, build_css.py, run_schedule.py (the timer's script)
 ├── templates/index.html         # Web UI: report / timeline / contradictions tabs, Following list, update view
-├── static/app.js                # The page's script (no inline script: the CSP allows only this file)
+├── static/app.js                # The page's script (no inline script: the CSP allows only files from here)
+├── static/updates.js, digest.js, recap.js   # Unread badges, digest sign-up, weekly recap
+├── .github/workflows/           # The scheduler's run and its backup timer
 ├── static/tailwind.css          # Built from styles/ by scripts/build_css.py
 ├── styles/                      # Tailwind input CSS and config
 ├── render.yaml                  # Render deployment blueprint
@@ -478,6 +570,7 @@ ai-news-intelligence/
 - [x] Make embedding, indexing and LLM calls fully non-blocking (`ainvoke`, `asyncio.to_thread`)
 - [x] Replace the in-process cache with a shared cache (Redis) that survives restarts
 - [x] Follow a topic and see only what changed since the last look
+- [x] Automatic daily checks, unread badges, a weekly recap and an email digest
 - [x] Observability: traces, cost, versions, evals, online checks, user feedback, dashboards and alerts (LangSmith)
 - [x] Automated faithfulness check: per-sentence LLM judges with calibration (the calibration run waits for a healthy Gemini quota day)
 - [ ] Add inline per-claim citations
@@ -485,10 +578,11 @@ ai-news-intelligence/
 Limits of following, on the free plans:
 
 - **"Latest" is at least 12 hours old:** the GNews free plan returns articles with a 12-hour delay, and a check shows the window it covered.
-- **10 articles per check:** a busy topic can have more new articles than one search returns; the check shows the 10 best matches.
+- **10 articles per check:** a busy topic can have more new articles than one search returns; the check shows the 10 best matches. On Sunday the busiest day is searched again in two halves.
+- **8 topics a morning:** with more followed topics than that, each gets its turn every second or third day.
 - **No account:** followed topics live in the browser; a link moves one to another browser, and a topic expires after 30 days without a visit.
 - **20 AI calls a day per model** on the Gemini free tier, shared by reports and checks (a check with nothing unseen uses none).
 
 ## License
 
-[MIT](LICENSE)
+All rights reserved. See [LICENSE](LICENSE).

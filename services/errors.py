@@ -367,6 +367,13 @@ def digest_bad_address(log=""):
 def digest_no_topics(log=""):
     return AppError(400, "Choose at least one topic for your digest.", log)
 
+def digest_too_many_topics(limit: int, log=""):
+    return AppError(400, f"Choose at most {limit} topics for your digest.", log)
+
+def digest_not_stopped(log=""):
+    """Redis failed while stopping: the reader must know that the digest is still on."""
+    return AppError(503, "We couldn't stop your digest just now. Please try again in a minute.", log)
+
 def digest_already_sent(seconds_left=None, log=""):
     """One confirmation per address per day."""
     return AppError(429, "We've already sent a confirmation to this address today. Check your inbox and spam folder.",
@@ -384,7 +391,7 @@ def digest_link_expired(log=""):
     return AppError(410, "This link has expired. Sign up again to get a new one.", log)
 
 def no_recap(log=""):
-    return AppError(404, "The first weekly recap for this topic comes on Sunday evening.", log)
+    return AppError(404, "The next weekly recap for this topic comes on Sunday evening, if there's news.", log)
 
 
 # --- Rating an answer (feature 2, Section J) ---

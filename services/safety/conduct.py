@@ -34,10 +34,10 @@ def review_for() -> list[str]:
 
 
 def system_sentences() -> list[str]:
-    """Every instruction sentence of the four system prompts (E put all the rules there), placeholders out."""
+    """Every instruction sentence of the five system prompts (E put all the rules there), placeholders out."""
     from services.safety import faithfulness
     out = []
-    for name in ("report", "timeline", "contradictions", "fact_check"):
+    for name in ("report", "timeline", "contradictions", "fact_check", "recap"):
         system = prompts.get(name).system or ""
         for unit in faithfulness.units(system.replace("{canary}", "the marker")):
             unit = unit.lstrip("-•* ").strip()

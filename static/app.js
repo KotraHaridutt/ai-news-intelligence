@@ -523,8 +523,9 @@ function renderFollowing() {
         const status = entry.expired
             ? "expired"
             : (entry.last_checked_at ? `checked ${timeAgo(entry.last_checked_at)}` : "not checked yet");
-        li.appendChild(textEl("span", status, entry.expired ? "text-red-700" : "text-gray-500"));
-        runHooks("followingRow", entry, li);
+        const statusEl = textEl("span", status, entry.expired ? "text-red-700" : "text-gray-500");
+        li.appendChild(statusEl);
+        runHooks("followingRow", entry, li, statusEl);
         if (!entry.expired) {
             li.appendChild(button("Check for updates", () => checkTopic(entry.watch_id),
                 "bg-blue-600 text-white px-3 py-1 rounded hover:bg-blue-700"));
@@ -624,11 +625,16 @@ async function copyFollowLink(watchId) {
     }
 }
 
-// Opening the page with ?follow=<id> adds that topic to this browser's list
+// Opening the page with ?follow=<id> adds that topic to this browser's list. The digest's links end with &open=1:
+// updates.js then also opens the topic (it loads after this file, so the id waits here)
+let topicToOpen = null;
+
 async function openFollowLink() {
-    let watchId = null;
+    let watchId = null, open = false;
     try {
-        watchId = new URLSearchParams(location.search).get("follow");
+        const params = new URLSearchParams(location.search);
+        watchId = params.get("follow");
+        open = params.get("open") === "1";
         if (watchId !== null) history.replaceState(null, "", location.pathname);
     } catch (e) {
         return;
@@ -637,13 +643,17 @@ async function openFollowLink() {
     if (!WATCH_ID.test(watchId)) {
         return showError("This follow link is incomplete. Copy the whole link again, or follow the topic yourself.");
     }
-    if (followedEntry(watchId)) return;
+    if (followedEntry(watchId)) {
+        if (open) topicToOpen = watchId;
+        return;
+    }
     setBusy(true, "Opening the followed topic...");
     try {
         const data = await apiRequest("GET", `/api/follow/${encodeURIComponent(watchId)}`);
         followed.push({ watch_id: watchId, query: data.query, last_checked_at: data.checks ? data.last_checked_at : null });
         saveFollowed();
         renderFollowing();
+        if (open) topicToOpen = watchId;
         showNotice(`"${data.query}" is now in your Following list.`);
     } catch (error) {
         showError(messageFor(error), error);

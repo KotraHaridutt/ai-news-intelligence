@@ -131,7 +131,9 @@ async def _wants(job: str, slot: str, now: datetime, given: dict):
         ids, week = [c["id"] for c in await st.candidates(slot, job, ACTIVE_DAYS, now)], recap_week(slot)
         saved = await st._mget([st.recap_key(i, week) for i in ids], "recap read")
         written = {i for i, raw in zip(ids, saved) if raw is not None}
-        return lambda c: bool(c["head"].get("entries")) and c["id"] not in written
+        # Only with something found in THAT week: entries live 8 days, and one from the week before must not take a place
+        this_week = lambda items, at=None, *_: items > 0 and (at is None or st.week_of(st.parse(at) or now) == week)
+        return lambda c: c["id"] not in written and any(this_week(*entry[2:]) for entry in c["head"].get("entries") or [])
     return None
 
 
@@ -187,6 +189,8 @@ async def _do(job: str, slot: str, watch_id: str, remaining: int, now: datetime,
         if getattr(e, "message", None) == errors.watch_not_found().message:
             # Unfollowed or expired while it ran: there's nothing left to do for this topic
             print(f"[INFO] SCHEDULER {job}: {ref} was unfollowed or expired.")
+            # Whatever is left of it goes too, or it would take a place in every run until its records expire
+            await st.forget(watch_id, now)
             answer, counts = _answer("worked", remaining - 1), {f"{job}_gone": 1}
         elif _daily_limit(e):
             print(f"[WARN] SCHEDULER {job}: stopped, a daily limit is reached: {log}")
@@ -208,7 +212,8 @@ async def _do(job: str, slot: str, watch_id: str, remaining: int, now: datetime,
 
 async def _next_topic(job: str, slot: str, now: datetime, given: dict) -> dict:
     wants = await _wants(job, slot, now, given)
-    due = await st.next_due(slot, job, LIMITS[job], ACTIVE_DAYS, now, wants)
+    rank = (lambda c: catchup_service.articles(c["head"], now)) if job == "catch_up" else None
+    due = await st.next_due(slot, job, LIMITS[job], ACTIVE_DAYS, now, wants, rank)
     watch_id, remaining = due["id"], due["remaining"]
     if watch_id is None:
         return _answer("finished")
@@ -224,7 +229,7 @@ async def _next_topic(job: str, slot: str, now: datetime, given: dict) -> dict:
         return _answer("waiting", remaining, wait=LOCK_WAIT_SECONDS)
     try:
         # Another run may have finished this topic between the choice above and the lock
-        if (await st.next_due(slot, job, LIMITS[job], ACTIVE_DAYS, now, wants))["id"] != watch_id:
+        if (await st.next_due(slot, job, LIMITS[job], ACTIVE_DAYS, now, wants, rank))["id"] != watch_id:
             return _answer("waiting", remaining, wait=1)
         if job in SEARCHING:
             # Looked at and set without an await in between, so two runs can't both start now

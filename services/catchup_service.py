@@ -19,10 +19,10 @@ def _hour(moment: datetime) -> datetime:
     return moment.replace(minute=0, second=0, microsecond=0)
 
 
-def busiest_day(head: dict | None, now: datetime | None = None) -> dict | None:
+def _busiest(head: dict | None, now: datetime | None = None) -> tuple[dict | None, float]:
     """
-    {"from", "to", "parts"} of the checked window with the most articles, or None when none had more than the
-    10 a search returns: then every article of it was already found.
+    ({"from", "to", "parts"}, its articles) of the checked window with the most articles, or (None, 0) when none
+    had more than the 10 a search returns: then every article of it was already found.
 
     A "day" is what one check searched: about 24 h with a check a day, longer for a topic that had to wait its
     turn. Only what GNews can still search counts: its last 7 days, up to its 12-hour delay. A day partly
@@ -50,7 +50,17 @@ def busiest_day(head: dict | None, now: datetime | None = None) -> dict | None:
         expected = day["total"] * min(1.0, (end - start) / (finish - begin))
         if expected > GNEWS_MAX_ARTICLES and expected >= most:    # equally busy: the later one, newer news
             best, most = {"from": schedule_store.iso(start), "to": schedule_store.iso(end), "parts": PARTS}, expected
-    return best
+    return best, (most if best else 0.0)
+
+
+def busiest_day(head: dict | None, now: datetime | None = None) -> dict | None:
+    return _busiest(head, now)[0]
+
+
+def articles(head: dict | None, now: datetime | None = None) -> float:
+    """How many articles the busiest day had: with more topics than Sunday has room for, the fullest days go first
+    (section J). In the queue's own order the same topics would come first every week."""
+    return _busiest(head, now)[1]
 
 
 def wants(head: dict, now: datetime | None = None) -> bool:
@@ -65,11 +75,10 @@ async def run(watch_id: str, now: datetime | None = None) -> dict:
     nothing is searched, and the answer says only that there is nothing new.
     Raises WatchStoreUnavailable, or the check's own AppErrors: then nothing was saved and it can run again.
     """
-    [raw] = await schedule_store._mget([schedule_store.head_key(watch_id)], "head read")
-    if raw is None:
-        # The head lives exactly as long as the topic
+    head = await schedule_store.head(watch_id)
+    if head is None:
         raise errors.watch_not_found(f"watch {watch_id!r} expired or was unfollowed before its catch-up")
-    window = busiest_day(schedule_store._load(raw, {}, "head"), now)
+    window = busiest_day(head, now)
     if window is None:
         print("[INFO] CATCH-UP: no day with more articles than one search returns. Nothing searched.")
         return {"watch_id": watch_id, "new_stories": [], "updates": [], "nothing_new": True, "searched": False}

@@ -1,6 +1,7 @@
 import asyncio
 import os
 import re
+import secrets
 
 import httpx
 
@@ -12,11 +13,15 @@ import httpx
 # matters most is whether the message can have been sent all the same:
 #   refused   Resend answered with an error, or never got the request. Trying again can't send it twice.
 #   unclear   the request went out and no usable answer came back ("unknown"). It may be in the reader's inbox.
+# After an unclear one the same message is offered once more with the same Idempotency-Key. Resend remembers the
+# key for 24 hours: if the first request did get through, it answers as before and sends nothing. Only when the
+# second answer is unclear too does the caller hear "unknown".
 # A ChannelError never contains the address, or the service's own error text, which can quote it: only the
 # status number and Resend's name for the error.
 
 RESEND_URL = "https://api.resend.com/emails"
 TIMEOUT_SECONDS = 10
+RETRY_WAIT_SECONDS = 1
 CONNECT_SECONDS = 5                 # shorter, so that "never got through" isn't mistaken for "no answer"
 USER_AGENT = "news-digest/1.0"      # a generic name; some services refuse requests without one
 
@@ -67,8 +72,8 @@ def _refusal(response: httpx.Response) -> ChannelError:
         return ChannelError("limit", detail)
     if status in (429, 503):
         return ChannelError("later", detail)
-    if status >= 500 or status == 408:
-        # A gateway can give up on a request the service still finishes
+    if status >= 500 or status in (408, 409):
+        # A gateway can give up on a request the service still finishes. 409: our first request is still running
         return ChannelError("unknown", detail)
     if status in (400, 422) and isinstance(text, str) and "`to`" in text:
         return ChannelError("address", detail)              # Resend names the field it refuses
@@ -76,12 +81,28 @@ def _refusal(response: httpx.Response) -> ChannelError:
 
 
 async def send(address: str, message: dict):
-    """message: {"subject", "html", "text", "headers"}. One attempt, 10 s at most. Raises ChannelError."""
+    """message: {"subject", "html", "text", "headers"}. 10 s at most, twice after an unclear answer. Raises ChannelError."""
     if not configured():
         raise ChannelError("setup", "the channel isn't set up")
     body = {"from": _setting("DIGEST_FROM"), "to": [address], "subject": message["subject"],
             "html": message["html"], "text": message["text"], "headers": message.get("headers") or {}}
-    headers = {"Authorization": f"Bearer {_setting('RESEND_API_KEY')}", "User-Agent": USER_AGENT}
+    headers = {"Authorization": f"Bearer {_setting('RESEND_API_KEY')}", "User-Agent": USER_AGENT,
+               "Idempotency-Key": secrets.token_urlsafe(24)}
+    try:
+        await _post(body, headers)
+    except ChannelError as e:
+        if e.kind != "unknown":
+            raise
+        await asyncio.sleep(RETRY_WAIT_SECONDS)
+        try:
+            await _post(body, headers)
+        except ChannelError as again:
+            # Whatever the second answer was, the first request may have been sent
+            raise again if again.kind == "unknown" else ChannelError("unknown", f"{e}, then {again}") from None
+
+
+async def _post(body: dict, headers: dict):
+    """One request. Raises ChannelError."""
     try:
         # httpx's own limits are per step (connect, write, each read); the outer one is for all of them
         async with asyncio.timeout(TIMEOUT_SECONDS), httpx.AsyncClient(

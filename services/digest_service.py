@@ -199,7 +199,7 @@ async def _followed(watch_ids) -> dict[str, dict]:
     """The chosen topics that exist: {id: {"query", "sent"}}. One at a time, a snapshot can be 0.5 MB."""
     ids = list(dict.fromkeys(i for i in watch_ids if is_valid_id(i))) if isinstance(watch_ids, list) else []
     if len(ids) > MAX_TOPICS:
-        raise errors.invalid_request(f"digest: {len(ids)} topics (at most {MAX_TOPICS})")
+        raise errors.digest_too_many_topics(MAX_TOPICS, f"digest: {len(ids)} topics")
     topics = {}
     for watch_id in ids:
         snapshot = await cache_service.get_watch(watch_id)
@@ -389,7 +389,7 @@ async def _recap(watch_id: str, week: str, now: datetime) -> dict | None:
 def _has_news(count: dict | None, topic: dict) -> bool:
     """count: schedule_store.unread's. Its "up_to" is the newest result the reader hasn't seen; a manual check's
     never counts there."""
-    return bool(count and count["up_to"]) and st.entry_number(count["up_to"]) > topic["sent"]
+    return bool(count and count["items"]) and st.entry_number(count["up_to"]) > topic["sent"]
 
 
 async def _due(slot: str, now: datetime) -> list[tuple[str, dict]]:
@@ -667,6 +667,10 @@ def _recap_section(topic: str, recap: dict, page: str) -> tuple[str, str]:
             rows.append(f'<p style="margin:0 0 8px">{f"<strong>{when}</strong> " if when else ""}{html.escape(text)}</p>{links}')
             lines += [f"  {when}: {text}" if when else f"  {text}", *link_lines]
         lines.append("")
+    # What the checks said about the recap, as on the page
+    notes = [_line(n) for n in recap.get("answer_notes") or [] if isinstance(n, str) and n]
+    rows += [f'<p style="margin:0 0 12px;{_SMALL}">{html.escape(n)}</p>' for n in notes]
+    lines += [x for n in notes for x in (f"Note: {n}", "")]
     questions = [q for q in (_line(q, 500) for q in recap.get("open_questions") or []) if q]
     if questions:
         rows.append('<h3 style="font-size:15px;margin:12px 0 4px">Still open</h3><ul style="margin:0;padding-left:20px">'
@@ -684,7 +688,7 @@ async def _digest(record: dict, slot: str, now: datetime) -> tuple[dict | None, 
     topics, marks, recaps, news = record["topics"], {}, [], []
     counts = await st.unread(list(topics))
     for watch_id, topic in topics.items():
-        page = f"{base}/?follow={quote(watch_id, safe='')}"
+        page = f"{base}/?follow={quote(watch_id, safe='')}&open=1"
         if week and topic.get("recap") != week and (recap := await _recap(watch_id, week, now)):
             recaps.append((topic["query"], _recap_section(topic["query"], recap, page)))
             marks.setdefault(watch_id, {})["recap"] = week

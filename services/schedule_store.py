@@ -2,7 +2,7 @@ import json
 import os
 import secrets
 import weakref
-from asyncio import Lock
+from asyncio import Lock, gather
 from datetime import datetime, timedelta, timezone
 
 from services import cache_service
@@ -30,8 +30,9 @@ from services.cache_service import KEY_VERSION, WATCH_TTL, WatchStoreUnavailable
 
 HISTORY_DAYS = 8
 HISTORY_MAX = 14
-TOTALS_MAX = 8                          # daily search totals kept for the catch-up search (Section H)
+TOTALS_MAX = 30                         # search totals kept for the catch-up search (Section H): the last 8 days, 3 KB at most
 VISIT_EVERY = timedelta(hours=1)        # a page that is reloaded often writes its visit at most this often
+VISITS_AT_ONCE = 10                     # each one is two round trips to Redis
 LOCK_SECONDS = 180
 DONE_TTL = 3 * 24 * 60 * 60
 RUN_TTL = 14 * 24 * 60 * 60
@@ -172,13 +173,19 @@ def items_in(result: dict) -> int:
     """What the badge counts: new stories plus known stories with new facts."""
     return len(result.get("new_stories") or []) + len(result.get("updates") or [])
 
+def has_note(result: dict) -> bool:
+    """Something the reader should know although nothing new could be shown: articles found but not readable, or days
+    that couldn't be searched. The next check starts after them, so it's told now or never."""
+    return bool(result.get("unreadable") or (result.get("window") or {}).get("gap_not_covered"))
+
 def _empty_head() -> dict:
-    # entries: [[number, source, items], ...], the same entries as in v1:hist, without their text
+    # entries: [[number, source, items, at], ...], the same entries as in v1:hist, without their text. Topics
+    # saved before section J have no "at" until their next check
     return {"last": 0, "entries": [], "last_auto_at": None, "totals": []}
 
 def _unread_numbers(head: dict, read_up_to: int) -> list[tuple[int, int]]:
     """[(number, items)] not read yet. A manual check's result is never unread: its reader was looking at it."""
-    return [(number, items) for number, source, items in head.get("entries") or []
+    return [(number, items) for number, source, items, *_ in head.get("entries") or []
             if source != "manual" and number > read_up_to]
 
 
@@ -214,8 +221,9 @@ async def visit(watch_ids, now: datetime | None = None, force: bool = False) -> 
     exists = await _call("visit", extend)
     for watch_id, found in zip(due, exists):
         alive[watch_id] = bool(found)
-        if found:
-            await _write_visit(watch_id, now)
+    there = [i for i in due if alive[i]]
+    for start in range(0, len(there), VISITS_AT_ONCE):
+        await gather(*(_write_visit(i, now) for i in there[start:start + VISITS_AT_ONCE]))
     return alive
 
 async def _write_visit(watch_id: str, now: datetime, read_up_to: int = 0) -> int:
@@ -273,6 +281,13 @@ async def history(watch_id: str) -> list[dict]:
     return [{**e, "unread": e.get("source") != "manual" and (entry_number(e.get("id")) or 0) > mark}
             for e in _load(raw_hist, [], "history")]
 
+async def head(watch_id: str) -> dict | None:
+    """The topic's summary (v1:head), or None when the topic doesn't exist: it lives exactly as long as the topic."""
+    if not is_valid_id(watch_id):
+        return None
+    [raw] = await _mget([head_key(watch_id)], "head read")
+    return None if raw is None else {**_empty_head(), **_load(raw, _empty_head(), "head")}
+
 async def week_entries(watch_id: str, week: str) -> list[dict]:
     """The entries found in an ISO week ('2027-W01'), oldest first: what a recap is written from."""
     return [e for e in await history(watch_id) if (at := parse(e.get("at"))) is not None and week_of(at) == week]
@@ -284,7 +299,7 @@ async def save_check(watch_id: str, snapshot: dict, result: dict | None, source:
                      total: dict | None = None) -> str | None:
     """
     The check's three writes in one MULTI/EXEC: the snapshot (its articles are now seen), the result when it
-    has something new, and the badge's summary. All or nothing. Returns the entry's id ('h12'), "" when there
+    has something new (an automatic one also when it has a note), and the badge's summary. All or nothing. Returns the entry's id ('h12'), "" when there
     was nothing new to keep, or None when the topic no longer exists (expired, or unfollowed during the
     check): then nothing was saved.
     total: {"from", "to", "total"}, how many articles GNews had for this window (for the catch-up search).
@@ -306,17 +321,20 @@ async def save_check(watch_id: str, snapshot: dict, result: dict | None, source:
     head = {**_empty_head(), **_load(raw_head, _empty_head(), "head")}
     mark = int(_load(raw_visit, {}, "visit record").get("read_up_to") or 0)
     entries, entry_id = _keep_recent(stored, now, mark), ""
-    if result is not None and items_in(result):
+    if result is not None and (items_in(result) or (source != "manual" and has_note(result))):
         # Above every number ever used, even if one of the records was lost: a reused number could look read
         number = 1 + max([int(head.get("last") or 0), mark, *(entry_number(e["id"]) for e in entries)])
         entry_id = f"h{number}"
         entries = _keep_recent(entries + [{"id": entry_id, "at": iso(now), "source": source, "result": result}], now, mark)
         head["last"] = number
-    head["entries"] = [[entry_number(e["id"]), e["source"], items_in(e["result"])] for e in entries]
+    head["entries"] = [[entry_number(e["id"]), e["source"], items_in(e["result"]), e["at"]] for e in entries]
     if source == "auto":
         head["last_auto_at"] = iso(now)
     if total and total.get("total") is not None:
-        head["totals"] = ((head.get("totals") or []) + [total])[-TOTALS_MAX:]
+        # By age, not by number: a reader who checks often must not push the week's earlier days out
+        oldest = now - timedelta(days=HISTORY_DAYS)
+        head["totals"] = [t for t in (head.get("totals") or []) + [total]
+                          if isinstance(t, dict) and (parse(t.get("to")) or oldest) >= oldest][-TOTALS_MAX:]
 
     def build(pipe):
         pipe.set(watch_key(watch_id), json.dumps(snapshot), xx=True, keepttl=True)
@@ -387,15 +405,20 @@ async def candidates(slot: str, job: str, active_days: int, now: datetime | None
         await _call("list clean", lambda c: c.zrem(WATCHES, *gone))
     return found
 
-async def next_due(slot: str, job: str, limit: int, active_days: int, now: datetime | None = None, wants=None) -> dict:
+async def next_due(slot: str, job: str, limit: int, active_days: int, now: datetime | None = None, wants=None,
+                   rank=None) -> dict:
     """
     {"id": the topic to do next or None, "remaining": how many are left, this one included}. At most `limit`
     topics are started per slot and job; one that failed once comes back after the untried ones.
     wants(candidate) -> bool leaves out topics a job has nothing to do for (e.g. a recap without entries).
+    rank(candidate) -> number puts the highest first instead of the longest wait (equal ones keep that order).
     """
     listed = [c for c in await candidates(slot, job, active_days, now) if wants is None or wants(c) or c["done"] or c["failures"]]
     started = sum(1 for c in listed if c["done"] or c["failures"])
-    fresh = [c for c in listed if not c["done"] and not c["failures"]][:max(0, limit - started)]
+    fresh = [c for c in listed if not c["done"] and not c["failures"]]
+    if rank is not None:
+        fresh.sort(key=rank, reverse=True)
+    fresh = fresh[:max(0, limit - started)]
     again = [c for c in listed if not c["done"] and 0 < c["failures"] < MAX_FAILURES]
     todo = fresh + again
     return {"id": todo[0]["id"] if todo else None, "remaining": len(todo)}

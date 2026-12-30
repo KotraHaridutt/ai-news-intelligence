@@ -36,3 +36,14 @@ services:
         sync: false
       - key: COHERE_API_KEY
         sync: false
+      # Auto-checks, digest and weekly recap (feature 6). SCHEDULER_TOKEN: 32 characters or more, the same as the
+      # GitHub secret; without it all three are off. The digest also needs DIGEST_CHANNEL=email, the Resend key and
+      # a sender on the domain verified there. Links in the emails use RENDER_EXTERNAL_URL, which Render sets.
+      - key: SCHEDULER_TOKEN
+        sync: false
+      - key: DIGEST_CHANNEL
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: DIGEST_FROM
+        sync: false

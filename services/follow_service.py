@@ -17,6 +17,7 @@ from services.safety import output, privacy
 
 # A check this soon after the last one returns the stored result: no GNews or Gemini call
 # (feature-1 decision #16). Both quotas are small (100 GNews requests and 20 chat calls a day).
+UNREADABLE_MAX = 100          # addresses of listed but unreadable articles kept per topic
 REUSE_MINUTES = 30
 
 # One check per followed topic at a time; a second request joins the first
@@ -31,6 +32,9 @@ RETRY_MESSAGE = "Couldn't check the new articles on stories you've seen. Check a
 # and the articles on stories you've seen are tried again on the next check
 BLOCKED_MESSAGE = ("The AI service declined to summarise these articles, so new stories are listed without a summary. "
                    "New articles on stories you've seen will be checked again next time.")
+# The same two for a catch-up (feature 6): no later check searches its day, so neither may promise another try
+CATCH_UP_RETRY_MESSAGE = "Some articles on stories you've seen couldn't be checked this time."
+CATCH_UP_BLOCKED_MESSAGE = "The AI service declined to summarise these articles, so new stories are listed without a summary."
 
 
 def _minutes_between(earlier: str, later: str) -> float:
@@ -243,7 +247,7 @@ async def _rating_record(query: str, now: str) -> dict:
     return {"answer_id": answer_id if saved else None, "can_rate": saved}
 
 
-def _response(watch_id, snapshot, merged, data, articles, classified, result, ids, rendered, now) -> dict:
+def _response(watch_id, snapshot, merged, data, articles, classified, result, ids, rendered, now, catch_up=False) -> dict:
     """The check's answer for the page: what's new, what was hidden as a repeat, what couldn't be read.
     rendered: collects each text's output.Rendered, for the check's one output event."""
     outcomes, texts = result["outcomes"], result["texts"]
@@ -290,7 +294,8 @@ def _response(watch_id, snapshot, merged, data, articles, classified, result, id
                 "links": links(item["articles"]),
             })
 
-    window = data["window"]
+    window, seen = data["window"], {*snapshot["seen_urls"], *snapshot.get("unreadable_urls", [])}
+    blocked_message, retry_message = (CATCH_UP_BLOCKED_MESSAGE, CATCH_UP_RETRY_MESSAGE) if catch_up else (BLOCKED_MESSAGE, RETRY_MESSAGE)
     return {
         "watch_id": watch_id,
         "query": snapshot["query"],
@@ -301,9 +306,9 @@ def _response(watch_id, snapshot, merged, data, articles, classified, result, id
         "new_stories": new_stories,
         "updates": updates,
         "hidden_repeats": hidden,
-        "unreadable": [{k: a.get(k) for k in nov.LINK_FIELDS} for a in data["unreadable"]],
+        "unreadable": [{k: a.get(k) for k in nov.LINK_FIELDS} for a in data["unreadable"] if a.get("url") not in seen],
         "nothing_new": not new_stories and not updates,
-        "message": BLOCKED_MESSAGE if result.get("blocked") else RETRY_MESSAGE if retry else None,
+        "message": blocked_message if result.get("blocked") else retry_message if retry else None,
         # Statements that don't match the excerpts, the kind of news (feature 3 J #80a; enforce only)
         **({"answer_notes": result["notes"]} if result.get("notes") else {}),
         "reused": False,
@@ -347,7 +352,7 @@ async def _check(watch_id: str, source: str = "manual", window: dict | None = No
     with observability.span("novelty.merge", inputs={"stories_judged": len(stories)}) as run:
         merged = nov.merge(snapshot, articles, vectors, classified, result["outcomes"], result["texts"],
                            data["built_at"] or now, now, ids_out=ids)
-        response = _response(watch_id, snapshot, merged, data, articles, classified, result, ids, rendered, now)
+        response = _response(watch_id, snapshot, merged, data, articles, classified, result, ids, rendered, now, catch_up=source == "catch_up")
         run.add_outputs({"new_stories": len(response["new_stories"]), "updates": len(response["updates"]),
                          "hidden_repeats": len(response["hidden_repeats"]), "unreadable": len(response["unreadable"]),
                          "known_stories_after": len(merged["stories"])})
@@ -356,6 +361,8 @@ async def _check(watch_id: str, source: str = "manual", window: dict | None = No
     if rendered or result.get("rejected"):
         await output.record("update", rendered, text="\n".join(result["texts"].values()), extra=result.get("rejected") or [])
     response.update(await _rating_record(snapshot["query"], now))
+    # Listed once: a catch-up searches the same day again. Not "seen", so a page that can be read then is still news
+    merged["unreadable_urls"] = [*snapshot.get("unreadable_urls", []), *(a["url"] for a in response["unreadable"] if a.get("url"))][-UNREADABLE_MAX:]
     if source == "catch_up":
         # It searched days that are over. Moving "searched up to here" would make the next check skip
         # the newest articles, and its result isn't the answer to "what's new since my last check"
