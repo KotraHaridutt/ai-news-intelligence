@@ -150,6 +150,41 @@ def check_window(since, now=None) -> dict:
         "gap_not_covered": gap,
     }
 
+def past_window(window: dict) -> dict:
+    """
+    A search of days that are over (feature 6 H): {"from", "to", "parts"} in, the same fields as check_window
+    out, plus "to_hour" and "searches": the window cut into `parts` equal pieces, [(from, to), ...].
+
+    GNews scores an article the same in every window, so the 10 best of a longer window are always among the
+    10 best of its parts: only a search SHORTER than the first one can bring up what that one left out.
+    Both ends are widened to the full hour, because the hours name the cached result.
+    """
+    start = _as_utc(window["from"]).replace(minute=0, second=0, microsecond=0)
+    last = _as_utc(window["to"])
+    end = last.replace(minute=0, second=0, microsecond=0)
+    if end < last:
+        end += timedelta(hours=1)
+    parts = int(window.get("parts") or 1)
+    if end <= start or parts < 1:
+        raise ValueError(f"not a window: {window!r}")
+    cuts = [start + (end - start) * n / parts for n in range(parts)] + [end]
+    return {
+        "from": _gnews_time(start),
+        "from_hour": start.strftime("%Y-%m-%dT%H"),
+        "to_approx": _gnews_time(end),
+        "to_hour": end.strftime("%Y-%m-%dT%H"),
+        "gap_not_covered": None,
+        "searches": [(_gnews_time(a), _gnews_time(b)) for a, b in zip(cuts, cuts[1:])],
+    }
+
+class FoundArticles(list):
+    """
+    A search's articles, plus `total`: how many GNews has for the query and window (its totalArticles; a
+    search returns 10 of them at most), None when it didn't say. A list, so every caller that only wants
+    the articles stays as it is.
+    """
+    total: int | None = None
+
 def _found_summary(articles):
     """The GNews span's output: how many, from which outlets, and the titles (no page text)."""
     return {"found": len(articles), "outlets": sorted({a.get("source_name") or "?" for a in articles}),
@@ -196,13 +231,16 @@ def gnews_query(query: str) -> str:
     return quoted if len(quoted) <= GNEWS_MAX_QUERY_CHARS else convert(False)
 
 
-@observability.traced("gnews.search", run_type="tool", inputs=lambda a: {"query": a.get("query"), "from": a.get("window_from")},
+@observability.traced("gnews.search", run_type="tool", inputs=lambda a: {"query": a.get("query"), "from": a.get("window_from"),
+                                        **({"to": a["window_to"]} if a.get("window_to") else {})},
                       outputs=_found_summary)
-async def fetch_news(query: str, window_from: str | None = None) -> list[dict]:
+async def fetch_news(query: str, window_from: str | None = None, window_to: str | None = None) -> list[dict]:
     """
     Fetches the article list for a query from GNews: the best matches
     published in the last NEWS_WINDOW_HOURS, best match first. With window_from (a check's
-    window, see check_window), the best matches published since then instead.
+    window, see check_window), the best matches published since then instead; with window_to
+    too, up to then (the catch-up's past days, feature 6 H).
+    The list also has .total, how many articles GNews has for that window (FoundArticles).
     Returns [] only when GNews answered with no articles. Raises AppError when the
     request fails, so an outage isn't shown to the user as "no news found".
     """
@@ -220,6 +258,8 @@ async def fetch_news(query: str, window_from: str | None = None) -> list[dict]:
         "from": window_from or _window_start(),
         "token": GNEWS_API_KEY,
     }
+    if window_to:
+        params["to"] = window_to
 
     # The day's 100 searches (feature 3 #92): counted before the search is sent; past the limit it isn't sent
     await usage.reserve_gnews_search()
@@ -242,7 +282,10 @@ async def fetch_news(query: str, window_from: str | None = None) -> list[dict]:
     except ValueError as e:
         raise errors.news_failed(f"GNews sent invalid JSON: {response.text[:200]!r}") from e
 
-    articles = []
+    articles = FoundArticles()
+    total = data.get("totalArticles")
+    if isinstance(total, int) and not isinstance(total, bool) and total >= 0:
+        articles.total = total
     for item in data.get("articles", []):
         articles.append({
             "title": item.get("title"),

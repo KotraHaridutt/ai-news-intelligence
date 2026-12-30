@@ -1,0 +1,77 @@
+# Auto-checks (feature 6, Section D): starts the scheduled work on the deployed app.
+# The app checks the followed topics; this run only asks it for one piece of work after another.
+#
+# Two timers, because GitHub's own one can start hours late or not at all:
+#   1. An outside timer (cron-job.org) starts this file on time: every day at 01:30 UTC (07:00 in India)
+#      and on Sunday also at 13:30 UTC (19:00):
+#        POST https://api.github.com/repos/<owner>/<repo>/actions/workflows/scheduler.yml/dispatches
+#        headers: Authorization: Bearer <token>, Accept: application/vnd.github+json
+#        body:    {"ref": "main", "inputs": {"started_by": "timer"}}
+#      The token: fine-grained, this repo only, "Actions: Read and write" only. It lives in the cron
+#      service, never in this repo.
+#   2. scheduler-backup.yml, GitHub's own schedule, about an hour later. It's a separate file because GitHub
+#      switches scheduled workflows off after 60 quiet days: then only the backup stops, not this one.
+# Two runs in one slot are safe: the second finds everything marked done.
+#
+# Needs 2 repository secrets (Settings -> Secrets and variables -> Actions):
+#   SCHEDULER_TOKEN  the same value as on Render
+#   APP_URL          https://<your-app>.onrender.com
+#
+# This repository is public, and so are these logs: the script prints counts and status numbers only.
+
+name: Auto-checks
+run-name: >-
+  ${{ inputs.dry_run && 'Dry run'
+  || inputs.started_by == 'timer' && 'Auto-checks (outside timer)'
+  || 'Auto-checks (run by you)' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Dry run (wake the app and check the token, start no work)
+        type: boolean
+        default: false
+      started_by:
+        description: Who started it (leave on "you"; the outside timer sends "timer")
+        type: choice
+        options: [you, timer]
+        default: you
+  workflow_call:
+    inputs:
+      started_by:
+        type: string
+        default: backup
+    secrets:
+      # Not required: before the scheduler is set up, the backup run ends quietly instead of failing every day
+      SCHEDULER_TOKEN:
+        required: false
+      APP_URL:
+        required: false
+
+permissions:
+  contents: read  # to read the script
+
+jobs:
+  run:
+    name: Ask the app for its work
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30  # the script ends itself after 25
+    # On the job, with a fixed name: a run started here and one from the backup file wait for each other
+    concurrency:
+      group: auto-checks
+      cancel-in-progress: false
+    steps:
+      - name: Get the script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+
+      - name: Run
+        env:
+          SCHEDULER_TOKEN: ${{ secrets.SCHEDULER_TOKEN }}
+          APP_URL: ${{ secrets.APP_URL }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          STARTED_BY: ${{ inputs.started_by }}
+        run: python3 -u scripts/run_schedule.py

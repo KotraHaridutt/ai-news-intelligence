@@ -201,11 +201,11 @@ class MemoryCache:
         async def set_articles(key, data):
             mem.articles[key] = copy.deepcopy(data)
 
-        async def get_since_articles(key, from_hour):
-            return copy.deepcopy(mem.since.get((key, from_hour)))
+        async def get_since_articles(key, from_hour, to_hour=None):
+            return copy.deepcopy(mem.since.get((key, from_hour, to_hour)))
 
-        async def set_since_articles(key, from_hour, data):
-            mem.since[(key, from_hour)] = copy.deepcopy(data)
+        async def set_since_articles(key, from_hour, data, to_hour=None):
+            mem.since[(key, from_hour, to_hour)] = copy.deepcopy(data)
 
         async def set_answer(answer_id, record):
             mem.answers[answer_id] = copy.deepcopy(record)

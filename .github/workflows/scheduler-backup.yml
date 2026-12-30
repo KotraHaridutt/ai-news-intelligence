@@ -1,0 +1,28 @@
+# The backup timer for scheduler.yml (feature 6, Section D): GitHub's own schedule, about an hour after the
+# outside timer. Usually it finds everything done and ends within a minute or two.
+#
+# In its own file because GitHub switches a file's schedule off after 60 days without activity in a public
+# repository. If that happens, the outside timer still works; switch this one on again under
+# Actions -> Auto-checks backup -> Enable workflow.
+
+name: Auto-checks backup
+run-name: Auto-checks (GitHub timer, backup)
+
+on:
+  schedule:
+    # Off the full hour, when GitHub is less busy. It may still start late: the script works out the jobs from
+    # the time it really starts.
+    - cron: "37 2 * * *"   # every day 02:37 UTC (08:07 in India)
+    - cron: "37 14 * * 0"  # Sunday 14:37 UTC (20:07)
+
+permissions:
+  contents: read
+
+jobs:
+  backup:
+    uses: ./.github/workflows/scheduler.yml
+    with:
+      started_by: backup
+    secrets:  # only these two, not "inherit"
+      SCHEDULER_TOKEN: ${{ secrets.SCHEDULER_TOKEN }}
+      APP_URL: ${{ secrets.APP_URL }}

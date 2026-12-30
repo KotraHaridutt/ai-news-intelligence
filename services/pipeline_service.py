@@ -3,9 +3,10 @@ import asyncio
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from itertools import zip_longest
 
 from services import cache_service, errors, observability
-from services.news_fetcher import fetch_news, scrape_pages, check_window
+from services.news_fetcher import GNEWS_MAX_ARTICLES, fetch_news, scrape_pages, check_window, past_window
 from services.clustering_service import group_by_theme
 from services.rag_service import build_vector_store, get_vectors, get_query_vector
 from services.safety import limits, provenance
@@ -27,7 +28,8 @@ UNREADABLE_FIELDS = ("url", "title", "source_name", "published_at")
 # --- Single-flight ---
 # One build per normalized query at a time in this process. Later identical
 # requests await the same task instead of starting their own build.
-# Keys: the normalized query for a report build, ("since", from_hour, query) for a check.
+# Keys: the normalized query for a report build, ("since", from_hour, query) for a check,
+# ("since", from_hour, to_hour, query) for a catch-up.
 _inflight: dict[str | tuple, asyncio.Task] = {}
 # Which trace started each running build: a request that joins it links to that trace (#24)
 _started_by: dict[str | tuple, dict | None] = {}
@@ -97,7 +99,7 @@ def build_time() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
-async def get_pipeline_data(query: str, since=None):
+async def get_pipeline_data(query: str, since=None, window: dict | None = None):
     """
     Returns {"articles", "vector_store", "related_links", "built_at"} for a query, with a built index.
     built_at is None for a cache entry written before feature 1 (it had no built_at).
@@ -108,22 +110,29 @@ async def get_pipeline_data(query: str, since=None):
     With `since` (when the previous fetch ran: V1's build or the last check), the build for a
     "Check for updates" instead: see _build_since for what it returns. No index, and an empty
     window or unreadable pages are results, not errors.
+
+    With `window` ({"from", "to", "parts"}, feature 6 H) it is that same build for past days, whatever
+    `since` says: `parts` searches, joined. One request like any other, so one slot and one cached result.
     """
     key = cache_service.normalize_query(query)
     # GNews gets the query as the user typed it (whitespace tidied), so search operators
     # like AND/OR/NOT reach it unchanged; only the cache key is lowercased.
     search_query = " ".join(query.split())
 
-    if since is None:
+    kind = "catch_up" if window is not None else "report" if since is None else "check"
+    if kind == "report":
         flight, label = key, f"'{key}'"
         start = lambda: _load_or_build(key, search_query)
     else:
-        window = check_window(since)
-        flight, label = ("since", window["from_hour"], key), f"'{key}' since {window['from']}"
+        window = check_window(since) if window is None else past_window(window)
+        # The end is part of the key: a catch-up must never join a check that starts in the same hour
+        flight = ("since", *(window[k] for k in ("from_hour", "to_hour") if k in window), key)
+        label = _window_label(key, window)
         start = lambda: _load_or_build_since(key, search_query, window)
 
-    async with observability.span("pipeline", inputs={"query": key, "since": since},
-                                  metadata={"kind": "report" if since is None else "check"}) as run:
+    async with observability.span("pipeline", inputs={"query": key, "since": since} if kind != "catch_up" else
+                                  {"query": key, "from": window["from"], "to": window["to_approx"]},
+                                  metadata={"kind": kind}) as run:
         wait_start = time.time()
         for attempt in range(2):
             task = _inflight.get(flight)
@@ -156,7 +165,7 @@ async def get_pipeline_data(query: str, since=None):
                     continue
                 raise
         run.add_metadata({"waited_s": round(time.time() - wait_start, 2)})
-        if since is not None:
+        if kind != "report":
             # Requests in the same hour share the fetch, but the part a long gap couldn't
             # search depends on each request's own `since`
             data = {**data, "window": {**data["window"], "gap_not_covered": window["gap_not_covered"]}}
@@ -431,6 +440,24 @@ async def _group_and_choose(key: str, label: str, articles, article_vectors):
 # report build. It needs no FAISS index: the fact check reads the chosen articles' first
 # chunks directly, so building one would only spend embedding calls on chunks.
 
+def _window_label(key: str, window: dict) -> str:
+    return f"'{key}' since {window['from']}" + (f" to {window['to_approx']}" if "to_hour" in window else "")
+
+
+async def _search(search_query: str, window: dict) -> tuple[list, int | None]:
+    """
+    (the window's articles, how many GNews has for it). A check is one search with no end, exactly as
+    before feature 6. A catch-up has several ("searches"): joined with each one's best match first, because
+    the order is the fallback ranking. If one fails, all fail: half a day would be marked as done.
+    """
+    if not window.get("searches"):
+        found = await fetch_news(search_query, window_from=window["from"])
+        return _unique_by_url(found), getattr(found, "total", None)
+    parts = [await fetch_news(search_query, window_from=start, window_to=end) for start, end in window["searches"]]
+    # No total: it is what the next catch-up picks a day by, and a catch-up isn't a day's check
+    return _unique_by_url([article for row in zip_longest(*parts) for article in row if article is not None]), None
+
+
 def _pick(article, fields):
     return {field: article.get(field) for field in fields}
 
@@ -448,9 +475,9 @@ async def _article_vectors(articles):
 @observability.traced("check_cache_or_build", inputs=lambda a: {"key": a["key"], "from": a["window"]["from"]}, outputs=_summary)
 async def _load_or_build_since(key: str, search_query: str, window: dict):
     start_time = time.time()
-    label = f"'{key}' since {window['from']}"
+    label = _window_label(key, window)
 
-    cached = await cache_service.get_since_articles(key, window["from_hour"])
+    cached = await cache_service.get_since_articles(key, window["from_hour"], window.get("to_hour"))
     observability.annotate(path="cache_hit" if cached is not None else "cache_miss_build")
     if cached is not None:
         data = await _since_from_cache(cached)
@@ -482,6 +509,7 @@ async def _since_from_cache(cached):
         "articles_found": cached.get("articles_found", len(articles)),
         "built_at": cached.get("built_at"),
         "window": cached.get("window", {}),
+        **({"total_articles": cached["total_articles"]} if cached.get("total_articles") is not None else {}),
     }
 
 
@@ -495,19 +523,22 @@ async def _build_since(key: str, search_query: str, window: dict):
       unreadable       articles found but not readable (url, title, source_name, published_at)
       articles_found   how many GNews returned
       built_at, window ({from, from_hour, to_approx}; gap_not_covered is added per request)
+      total_articles   how many GNews has for the window, when it says so (feature 6 H; not for a catch-up)
+    A catch-up's window (news_fetcher.past_window) is several searches, joined: see _search.
     No articles in the window, or none readable, is a result (the check shows "nothing new" or
     the unreadable ones), not an error. Raises AppError if GNews or Gemini fails.
     Cached like a report build: only if it fully succeeded, and not when nothing was readable
     (a blocked page may be readable on the next try).
     """
     built_at = build_time()
-    found = _unique_by_url(await fetch_news(search_query, window_from=window["from"]))
+    found, total = await _search(search_query, window)
     # Blocked sites and purged URLs aren't counted or listed, not even as unreadable (feature 3 #54, #55)
     found, _ = await _screen(found)
     result = {
         "articles": [], "article_vectors": [], "unreadable": [],
         "articles_found": len(found), "built_at": built_at,
         "window": {k: window[k] for k in ("from", "from_hour", "to_approx")},
+        **({"total_articles": total} if total is not None else {}),
     }
 
     def cache_entry():
@@ -515,11 +546,14 @@ async def _build_since(key: str, search_query: str, window: dict):
                 "articles": [_pick(article, ARTICLE_META_FIELDS) for article in result["articles"]]}
 
     if not found:
-        print(f"[INFO] No articles for '{key}' since {window['from']}.")
-        await cache_service.set_since_articles(key, window["from_hour"], cache_entry())
+        print(f"[INFO] No articles for {_window_label(key, window)}.")
+        await cache_service.set_since_articles(key, window["from_hour"], cache_entry(), window.get("to_hour"))
         return result
 
-    articles = await _attach_pages(found)
+    # One search's worth of pages at a time: two at once would double the memory the page caps allow for
+    articles = []
+    for i in range(0, len(found), GNEWS_MAX_ARTICLES):
+        articles += await _attach_pages(found[i:i + GNEWS_MAX_ARTICLES])
     readable = {article['url'] for article in articles}
     result["unreadable"] = [_pick(article, UNREADABLE_FIELDS) for article in found if article['url'] not in readable]
     if not articles:
@@ -527,11 +561,11 @@ async def _build_since(key: str, search_query: str, window: dict):
         return result
 
     vectors = await _article_vectors(articles)
-    clustering_ok, ranking_ok, _ = await _group_and_choose(key, f"'{key}' since {window['from']}", articles, vectors)
+    clustering_ok, ranking_ok, _ = await _group_and_choose(key, _window_label(key, window), articles, vectors)
     result.update(articles=articles, article_vectors=vectors)
 
     if clustering_ok and ranking_ok:
-        await cache_service.set_since_articles(key, window["from_hour"], cache_entry())
+        await cache_service.set_since_articles(key, window["from_hour"], cache_entry(), window.get("to_hour"))
     else:
         print(f"[WARN] Check build for '{key}' not cached (clustering ok: {clustering_ok}, ranking ok: {ranking_ok}).")
     return result
