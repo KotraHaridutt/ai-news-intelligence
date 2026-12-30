@@ -98,8 +98,9 @@ def _cosines(query_vector, vectors) -> list[float]:
     import numpy as np
     q = np.asarray(query_vector, dtype=np.float32)
     m = np.asarray(vectors, dtype=np.float32)
-    q /= np.linalg.norm(q) + 1e-12
-    m /= np.linalg.norm(m, axis=1, keepdims=True) + 1e-12
+    # New arrays, never in place: vectors from the cache are read-only, and the others are the caller's
+    q = q / (np.linalg.norm(q) + 1e-12)
+    m = m / (np.linalg.norm(m, axis=1, keepdims=True) + 1e-12)
     return [round(float(x), 4) for x in m @ q]
 
 
