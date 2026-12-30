@@ -189,7 +189,7 @@ def dashboards(project: str) -> list[dict]:
         "description": "Latency per endpoint and step, errors by status, timeouts, fallbacks, retries (#74).",
         "charts": [
             chart("p95 latency by endpoint (s)", "line", [latency("p95", 0.95, ROOT_FILTER, by("name"))],
-                  "Whole requests. The page gives up after 120 s; the answer step after 75 s."),
+                  "Whole requests. The page gives up after 150 s; the answer step after 95 s."),
             chart("p50 latency by endpoint (s)", "line", [latency("p50", 0.5, ROOT_FILTER, by("name"))], "Whole requests: the typical one."),
             chart("Latency per step, p50 and p95 (s)", "bar",
                   [latency("p50", 0.5, steps, by("name")), latency("p95", 0.95, steps, by("name"))],
@@ -201,7 +201,7 @@ def dashboards(project: str) -> list[dict]:
                   "Each failure point has its own status (errors.py): 503 busy or unavailable, 504 timeout, 502 bad answer, 404 nothing found, ..."),
             chart("Timeouts", "bar", [count("timed-out requests", f'and({ROOT_FILTER}, has(tags, "timeout"))'),
                                        count("timed-out answer steps", 'and(eq(is_root, false), has(tags, "timeout"))')],
-                  "A timed-out chat attempt goes to the fallback model; a request times out when the 75 s deadline passes."),
+                  "A timed-out chat attempt goes to the fallback model; a request times out when the 95 s deadline passes."),
             chart("Who answered: primary or fallback model", "bar",
                   [count("answers", f"and({ROOT_FILTER}, {name_in(ANSWER_ROUTES)})", by("metadata", "answered_by"))],
                   "The fallback's share is the fallback rate."),

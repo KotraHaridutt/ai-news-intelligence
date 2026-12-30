@@ -46,7 +46,7 @@ EMB_QUERY_CACHE_MODEL = f"{EMBEDDING_MODEL}:{QUERY_TASK_TYPE}"
 # - Timeout + fallback: a new model can be overloaded (measured: 503 "high demand", one call
 #   took 89 s, another 190 s). Each attempt is cut off after CHAT_TIMEOUT_SECONDS. A busy answer
 #   (408, 429, 5xx) is retried (CHAT_ATTEMPTS attempts per model); a timed-out attempt is not:
-#   another 45 s on the same slow model can't finish inside the deadline, so it goes straight
+#   another 40 s on the same slow model would use up the fallback's time, so it goes straight
 #   to the fallback, a stable older Flash model. (Before feature 2 the Google SDK did the
 #   retries, and the comment here said timeouts were retried; they never were: the SDK's async
 #   path uses aiohttp and its retry rule only knows httpx timeouts. Feature 2, Section A1.)
@@ -58,13 +58,14 @@ EMB_QUERY_CACHE_MODEL = f"{EMBEDDING_MODEL}:{QUERY_TASK_TYPE}"
 CHAT_MODEL = os.getenv("GEMINI_CHAT_MODEL", "gemini-3.8-flash")
 FALLBACK_CHAT_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-3.6-flash")
 THINKING_LEVEL = "low"
-CHAT_TIMEOUT_SECONDS = 45     # per attempt (normal answers take ~10-30 s)
+CHAT_TIMEOUT_SECONDS = 40     # per attempt (prod, 13 days to 2026-12-30: the 10 answers that arrived took 29 s or less)
 CHAT_ATTEMPTS = 2             # per model, including the first try
-# Deadline for the whole answer step (retrieval + every attempt on both models). Without it a
-# primary that times out (45 s) and a slow fallback could together outlast the page's 120 s,
-# and the user would see "took too long" from the page instead of the real reason. A fast
-# failure such as a 429 still falls back within seconds; a model that hangs uses up the deadline.
-CHAT_DEADLINE_SECONDS = 75
+# Deadline for the whole answer step (retrieval + every attempt on both models). Without it a slow
+# primary and a slow fallback could together outlast the page's 150 s (static/app.js), and the user
+# would see "took too long" from the page instead of the real reason. Room for one full attempt on
+# each model: with 45 s + 75 s, a primary that hung left the fallback about 29 s, and prod cut it off
+# 8 times in 13 days. A fast failure such as a 429 still falls back within seconds.
+CHAT_DEADLINE_SECONDS = 95
 DEADLINE_CANCELLED = "cancelled: the answer step's deadline passed while this attempt was still running"
 
 # Output cap per view (feature 3 #66): Gemini's max_output_tokens. Thinking counts toward it, and the
@@ -154,7 +155,7 @@ RRF_K = 60
 # The busy answers worth another attempt: the Google SDK's own list (408 included), except 504.
 # The SDK sends our timeout to Google, and Gemini answers 504 DEADLINE_EXCEEDED when it runs out
 # (seen 2026-10-19: every attempt "504 after 44 s"). That is a timeout, so it goes straight to the
-# fallback like one; retrying it used the rest of the 75 s deadline and the fallback never ran.
+# fallback like one; retrying it used the rest of the deadline and the fallback never ran.
 CHAT_RETRYABLE_CODES = {408, 429, 500, 502, 503}
 
 def _api_error_code(e):

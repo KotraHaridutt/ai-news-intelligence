@@ -2,7 +2,7 @@
 Feature 2 evals: the app's answer step on frozen data (used by calibrate.py and the experiment runner).
 
 generate_answer runs exactly what run_rag_query_with_store runs after retrieval (the view's prompt,
-the [Source: ...] headers, the chat model with its retries and fallback, the 75 s deadline), on the
+the [Source: ...] headers, the chat model with its retries and fallback, the 95 s deadline), on the
 context frozen in Section F, so an answer differs from another only by what an experiment changed.
 """
 import asyncio

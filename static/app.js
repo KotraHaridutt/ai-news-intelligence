@@ -52,9 +52,9 @@ function textEl(tag, text, className) {
     return el;
 }
 
-// A full build takes ~30 s and the server gives the AI step at most 75 s, so a slow
+// A full build takes ~30 s and the server gives the AI step at most 95 s, so a slow
 // request still gets the server's own message first. After this long it is given up.
-const REQUEST_TIMEOUT_MS = 120000;
+const REQUEST_TIMEOUT_MS = 150000;
 
 // The message to show for an error response. The server sends a user-friendly
 // message as {"detail": "..."} for every failure it knows about; a response without
@@ -210,7 +210,7 @@ function messageFor(error) {
     return "Something went wrong on our side. Please try again.";
 }
 
-// One request to our API, shared by every call on the page: the 120 s timeout, network
+// One request to our API, shared by every call on the page: the 150 s timeout, network
 // errors, the server's own error messages and invalid JSON are handled here once.
 // Returns the parsed response, or throws a ShownError with the message to show.
 async function apiRequest(method, endpoint, body) {

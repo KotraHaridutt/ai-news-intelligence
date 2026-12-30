@@ -199,7 +199,7 @@ class UsageHandler(AsyncCallbackHandler):
         model = str(model).removeprefix("models/")
         self._started[run_id] = (time.perf_counter(), model, view)
         observability.llm_run_started(run_id)
-        # Counted when it's sent, not when it ends: an attempt the 75 s deadline cuts off never
+        # Counted when it's sent, not when it ends: an attempt the answer deadline cuts off never
         # ends normally (no on_llm_end / on_llm_error), but Google has received it (Section G)
         observability.add_totals(chat_calls=1)
         _background(_count(model, {"attempts": 1}))
