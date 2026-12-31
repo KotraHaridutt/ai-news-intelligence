@@ -22,10 +22,11 @@ from services.safety import gemini, limits
 # thinking tokens, which LangChain already counts in output_tokens. The free tier costs $0: these
 # are what the same traffic would cost on the paid tier. LangSmith prices LLM runs with its own map
 # (same 2026 prices, A2 §4); this table is for the log line and the request totals.
-PRICES_CHECKED = "2026-10-19"
+PRICES_CHECKED = "2026-12-31"
 MODEL_PRICES = {
     "gemini-3.8-flash": [("2026-01-01", 0.75, 3.75), ("2027-01-01", 1.50, 7.50)],
     "gemini-3.6-flash": [("2026-01-01", 0.75, 3.75), ("2027-01-01", 1.50, 7.50)],
+    "gemini-3.5-flash-lite": [("2026-07-21", 0.30, 2.50)],
     # No longer on the pricing page; its GA price (A1 §6). Input only.
     "gemini-embedding-001": [("2025-07-14", 0.15, 0.0)],
 }

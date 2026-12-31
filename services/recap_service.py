@@ -31,7 +31,7 @@ from services.safety.text import strip_invisible
 
 MIN_RESULTS = 2                 # below this there's nothing to sum up: the recap is built by code
 MAX_RESULTS = 40                # sent to the model; a normal week has 5-25. Older stories keep their stored text
-# Thinking counts too (up to ~1,350 tokens on the fallback model, rag_service.MAX_OUTPUT_TOKENS): 40 results at
+# Thinking counts too (up to ~1,350 tokens on 3.6 Flash, more room for Flash-Lite: rag_service.MODEL_SETTINGS): 40 results at
 # about 90 tokens each, ids included, and the summary fit in this
 MAX_OUTPUT_TOKENS = 6144
 # Longer than this isn't what was asked for (2-3 sentences, 1-2 sentences, a short question), as in the fact check
@@ -45,7 +45,7 @@ LINK_REMOVED = "[link removed]"
 
 RECAP_PROMPT = prompts.get("recap")
 RECAP_CONFIG_VERSION = prompts.version_of(json.dumps(
-    {**{k: rag.ANSWER_CONFIG[k] for k in ("thinking_level", "timeout_s", "attempts", "deadline_s", "gemini_safety")},
+    {**{k: rag.ANSWER_CONFIG[k] for k in ("thinking_level", "timeout_s", "attempts", "deadline_s", "gemini_safety", "model_settings")},
      "min_results": MIN_RESULTS, "max_results": MAX_RESULTS, "max_output_tokens": MAX_OUTPUT_TOKENS,
      "max_chars": [MAX_SUMMARY_CHARS, MAX_TEXT_CHARS, MAX_QUESTION_CHARS], "max_questions": MAX_QUESTIONS}, sort_keys=True))
 

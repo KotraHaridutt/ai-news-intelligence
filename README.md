@@ -166,7 +166,7 @@ All three endpoints share the cache, so switching from the report to the timelin
 | RAG | LangChain (text splitter, retrieval and stuff-documents chains), FAISS (`faiss-cpu`) |
 | Reranking | Cohere Rerank `rerank-v4.0-pro` (trial key), Cloudflare Workers AI `@cf/baai/bge-reranker-base` as the fallback; both over HTTP (`httpx`), nothing installed |
 | Caching | Upstash Redis (`redis` asyncio client) |
-| LLM | Google Gemini Flash (`gemini-3.8-flash`, falling back to `gemini-3.6-flash`), thinking level `low`, default temperature, 40 s timeout per attempt, 95 s deadline for the whole answer step; the follow check uses structured output (JSON schema, Pydantic) |
+| LLM | Google Gemini Flash (`gemini-3.6-flash`, falling back to `gemini-3.5-flash-lite`), thinking level `low` (`medium` for Flash-Lite), default temperature, 40 s timeout per attempt, 95 s deadline for the whole answer step; the follow check uses structured output (JSON schema, Pydantic) |
 | Frontend | Jinja2 template, Tailwind CSS (built into `static/tailwind.css`), vanilla JavaScript (`static/app.js`); followed topics in `localStorage` |
 | Observability | LangSmith: traces and spans, tokens and cost, prompt versions, eval datasets and experiments, online checks, user feedback, dashboards; alerts to ntfy.sh |
 | Deployment | Render (free tier) |
@@ -321,7 +321,7 @@ REDIS_URL=rediss://default:your_password@your-db.upstash.io:6379
 
 `REDIS_URL` is optional. Without it the app runs with caching disabled, so every request runs the full pipeline. Upstash shows the URL as `redis://...`; use `rediss://` (TLS), which Upstash requires.
 
-Optional: `MAX_CONCURRENT_BUILDS` (default `3`) limits how many new queries are built at the same time, and `GEMINI_CHAT_MODEL` (default `gemini-3.8-flash`) and `GEMINI_FALLBACK_MODEL` (default `gemini-3.6-flash`) switch the answer models without a code change (Gemini 3+ models are required). The fallback is used only when the main model is overloaded or times out. Tracing to LangSmith is optional too: see [Observability](#observability) and `.env.example`.
+Optional: `MAX_CONCURRENT_BUILDS` (default `3`) limits how many new queries are built at the same time, and `GEMINI_CHAT_MODEL` (default `gemini-3.6-flash`) and `GEMINI_FALLBACK_MODEL` (default `gemini-3.5-flash-lite`) switch the answer models without a code change (Gemini 3+ models are required). The fallback is used only when the main model is overloaded or times out. Tracing to LangSmith is optional too: see [Observability](#observability) and `.env.example`.
 
 ### Run
 

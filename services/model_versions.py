@@ -27,9 +27,10 @@ import httpx
 RECORDED = {
     "gemini-3.8-flash": "3.0",
     "gemini-3.6-flash": "3.6-flash-07-2026",
+    "gemini-3.5-flash-lite": "3.5-flash-lite-07-2026",
     "gemini-embedding-001": "001",
 }
-RECORDED_ON = "2026-11-26"
+RECORDED_ON = "2026-12-31"
 API = "https://generativelanguage.googleapis.com/v1beta/models/"
 TIMEOUT_SECONDS = 5.0
 

@@ -38,11 +38,16 @@ QUERY_TASK_TYPE = "RETRIEVAL_QUERY"
 EMB_QUERY_CACHE_MODEL = f"{EMBEDDING_MODEL}:{QUERY_TASK_TYPE}"
 
 # Chat model for the report / timeline / contradictions answers.
-# gemini-3.8-flash is Google's current Flash model (2.5 Flash is two generations old).
+# gemini-3.6-flash first, gemini-3.5-flash-lite when it's overloaded or too slow (feature 6 K, 2026-12-31).
+# Until then the other model was gemini-3.8-flash: in 13 days on prod it didn't answer once (503 "high
+# demand" or no answer in time), so there was no fallback in practice. The newer free ones, Gemini 4 Hydrogen
+# and Helium, answered 0 of 20 test calls. Flash-Lite answered all of its calls, in 4-16 s; its reports are as
+# good, its contradictions thinner, so it comes second (.local/tests/compare_fallback_models.py).
 # - No temperature: Google recommends the default (1.0) for Gemini 3+ models; lower values
 #   can cause looping. LangChain sends no temperature for Gemini 3+ when it isn't set.
 # - thinking_level="low": the task is writing from the retrieved context, not multi-step
-#   reasoning, and the default ("high") adds reasoning tokens and latency.
+#   reasoning, and the default ("high") adds reasoning tokens and latency. Flash-Lite needs "medium"
+#   (MODEL_SETTINGS).
 # - Timeout + fallback: a new model can be overloaded (measured: 503 "high demand", one call
 #   took 89 s, another 190 s). Each attempt is cut off after CHAT_TIMEOUT_SECONDS. A busy answer
 #   (408, 429, 5xx) is retried (CHAT_ATTEMPTS attempts per model); a timed-out attempt is not:
@@ -55,9 +60,18 @@ EMB_QUERY_CACHE_MODEL = f"{EMBEDDING_MODEL}:{QUERY_TASK_TYPE}"
 #   like one slow call. The SDK is set to 1 attempt, its "no retries" value.
 # GEMINI_CHAT_MODEL / GEMINI_FALLBACK_MODEL override the models without a code change
 # (thinking_level needs Gemini 3+).
-CHAT_MODEL = os.getenv("GEMINI_CHAT_MODEL", "gemini-3.8-flash")
-FALLBACK_CHAT_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-3.6-flash")
+CHAT_MODEL = os.getenv("GEMINI_CHAT_MODEL", "gemini-3.6-flash")
+FALLBACK_CHAT_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite")
 THINKING_LEVEL = "low"
+# What a model needs instead of the settings above. Flash-Lite at "low" copied the timeline's format brackets,
+# misspelled an outlet, put an event on the wrong day and reported 3 of 5 told stories as new; at "medium" it did
+# none of that. Thinking counts toward the output cap (a timeline used 3,506 tokens and was cut at its 3,072),
+# so its caps get this much more room.
+MODEL_SETTINGS = {"gemini-3.5-flash-lite": {"thinking_level": "medium", "extra_output_tokens": 4096}}
+
+def model_setting(model_name, name, default):
+    return MODEL_SETTINGS.get(model_name.removeprefix("models/"), {}).get(name, default)
+
 CHAT_TIMEOUT_SECONDS = 40     # per attempt (prod, 13 days to 2026-12-30: the 10 answers that arrived took 29 s or less)
 CHAT_ATTEMPTS = 2             # per model, including the first try
 # Deadline for the whole answer step (retrieval + every attempt on both models). Without it a slow
@@ -68,11 +82,12 @@ CHAT_ATTEMPTS = 2             # per model, including the first try
 CHAT_DEADLINE_SECONDS = 95
 DEADLINE_CANCELLED = "cancelled: the answer step's deadline passed while this attempt was still running"
 
-# Output cap per view (feature 3 #66): Gemini's max_output_tokens. Thinking counts toward it, and the
-# fallback (3.6-flash) thinks up to 1,352 tokens even at thinking_level="low", so the caps are about 2x
+# Output cap per view (feature 3 #66): Gemini's max_output_tokens. Thinking counts toward it, and
+# 3.6-flash thinks up to 1,352 tokens even at thinking_level="low", so the caps are about 2x
 # the largest total output measured (2,158 tokens, A2 §3), far above any visible answer (~900 tokens).
 # An answer that reaches its cap ends with finish_reason MAX_TOKENS: it's shown with a note and
-# flagged (safety/output.py). The fact check's cap is FACT_CHECK_MAX_OUTPUT_TOKENS.
+# flagged (safety/output.py). The fact check's cap is FACT_CHECK_MAX_OUTPUT_TOKENS. A model with
+# extra_output_tokens (MODEL_SETTINGS) adds them to every cap it's given.
 MAX_OUTPUT_TOKENS = {"report": 4608, "contradictions": 4608, "timeline": 3072}
 FACT_CHECK_MAX_OUTPUT_TOKENS = 3072
 
@@ -175,15 +190,18 @@ def _chat_model(model_name, role="primary", max_output_tokens=None):
     Gemini's safety thresholds are set explicitly (feature 3 #45, safety/gemini.py), and a block
     comes back as a blocked reply, not an exception (GeminiChat, #47): raise_if_blocked turns it
     into GeminiBlocked after the fallback wrapper, so a block never reaches the fallback model.
-    max_output_tokens: a fixed cap (the fact check's); the views pass theirs per call (with_cap)."""
+    max_output_tokens: a fixed cap (the fact check's); the views pass theirs per call (with_cap). Either way
+    the model adds its own extra_output_tokens (MODEL_SETTINGS)."""
+    extra = model_setting(model_name, "extra_output_tokens", 0)
     return gemini.GeminiChat(
         model=model_name,
-        thinking_level=THINKING_LEVEL,
+        thinking_level=model_setting(model_name, "thinking_level", THINKING_LEVEL),
+        extra_output_tokens=extra,
         timeout=CHAT_TIMEOUT_SECONDS,
         max_retries=1,
         safety_settings=gemini.SETTINGS,
         callbacks=[usage.UsageHandler(role)],
-        **({"max_output_tokens": max_output_tokens} if max_output_tokens else {}),
+        **({"max_output_tokens": max_output_tokens + extra} if max_output_tokens else {}),
     )
 
 # After the chat model and its fallback (#47): a blocked reply raises GeminiBlocked here, once
@@ -260,7 +278,7 @@ ANSWER_CONFIG = {
     "retrieval_k": RETRIEVAL_K, "story_cap": STORY_CAP, "retrieval": RETRIEVAL_SETTINGS,
     "thinking_level": THINKING_LEVEL, "timeout_s": CHAT_TIMEOUT_SECONDS, "attempts": CHAT_ATTEMPTS,
     "deadline_s": CHAT_DEADLINE_SECONDS, "gemini_safety": gemini.settings_summary(gemini.SETTINGS),
-    "max_output_tokens": MAX_OUTPUT_TOKENS,
+    "max_output_tokens": MAX_OUTPUT_TOKENS, "model_settings": MODEL_SETTINGS,
     # Feature 4: the reranker's mode, engine and models (the per-view method is in "retrieval")
     "rerank": rerank_service.summary(),
     # Feature 5: only when a view has its own k, so the config version stays the same while it's off
@@ -873,7 +891,8 @@ async def run_rag_query_with_store(query, vector_store, prompt_type):
     async with observability.span(prompt_type, inputs={"query": query, "view": prompt_type},
                                   metadata={**versions, "chat_model": CHAT_MODEL, "fallback_model": FALLBACK_CHAT_MODEL,
                                             **model_versions.trace_metadata(CHAT_MODEL, FALLBACK_CHAT_MODEL),
-                                            "thinking_level": THINKING_LEVEL, "timeout_s": CHAT_TIMEOUT_SECONDS,
+                                            "thinking_level": model_setting(CHAT_MODEL, "thinking_level", THINKING_LEVEL),
+                                            "timeout_s": CHAT_TIMEOUT_SECONDS,
                                             "attempts": CHAT_ATTEMPTS, "deadline_s": CHAT_DEADLINE_SECONDS},
                                   tags=["answer"]) as run:
         # Raises "today's AI limit" (503) at once when both models' daily quota is used up (#34)

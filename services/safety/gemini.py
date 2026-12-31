@@ -192,10 +192,17 @@ class GeminiChat(ChatGoogleGenerativeAI):
     """
 
     name: str | None = "ChatGoogleGenerativeAI"
+    # Added to a cap given with the call: a view's cap is bound once for the model and its fallback, and one
+    # of them may think longer (rag_service.MODEL_SETTINGS). A fixed cap has it included already.
+    extra_output_tokens: int = 0
+
+    def _with_room(self, kwargs: dict) -> dict:
+        cap = kwargs.get("max_output_tokens")
+        return {**kwargs, "max_output_tokens": cap + self.extra_output_tokens} if cap and self.extra_output_tokens else kwargs
 
     def _generate(self, *args, **kwargs) -> ChatResult:
         try:
-            return _with_prompt_feedback(super()._generate(*args, **kwargs))
+            return _with_prompt_feedback(super()._generate(*args, **self._with_room(kwargs)))
         except Exception as e:
             reason = http_block_reason(e)
             if reason is None:
@@ -204,7 +211,7 @@ class GeminiChat(ChatGoogleGenerativeAI):
 
     async def _agenerate(self, *args, **kwargs) -> ChatResult:
         try:
-            return _with_prompt_feedback(await super()._agenerate(*args, **kwargs))
+            return _with_prompt_feedback(await super()._agenerate(*args, **self._with_room(kwargs)))
         except Exception as e:
             reason = http_block_reason(e)
             if reason is None:
