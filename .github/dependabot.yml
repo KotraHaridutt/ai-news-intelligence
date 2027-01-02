@@ -22,6 +22,11 @@ updates:
       python-packages:
         patterns:
           - "*"
+    # google-genai (3.12.0) accepts only tenacity below 9.2, so a PR with a newer one can't be installed (PR #4, #5).
+    # Remove this once google-genai allows it: https://pypi.org/pypi/google-genai/json -> requires_dist
+    ignore:
+      - dependency-name: "tenacity"
+        versions: [">=9.2.0"]
     commit-message:
       prefix: "chore(deps)"
   # Feature 6 D: the one action scheduler.yml uses (actions/checkout) is pinned to a commit; this proposes newer ones
