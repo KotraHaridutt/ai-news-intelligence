@@ -10,7 +10,9 @@
 //   followingShown(followed)    the whole list was drawn (also when it's empty)
 //   updateShown(data)           a topic was opened: a check's result, or {watch_id, query} from openTopic
 //   updateHidden()              the update view was closed
-const pageHooks = { followingRow: [], followingShown: [], updateShown: [], updateHidden: [] };
+//   reportCleared()             Analyze was pressed: the report on screen is gone (feature 7)
+//   reportShown(report)         a new report is on screen: {query, answerId}; answerId is null if it wasn't saved
+const pageHooks = { followingRow: [], followingShown: [], updateShown: [], updateHidden: [], reportCleared: [], reportShown: [] };
 function onPage(name, hook) { pageHooks[name].push(hook); }
 function runHooks(name, ...args) {
     for (const hook of pageHooks[name]) {
@@ -395,6 +397,7 @@ async function fetchNews() {
     document.getElementById("rating").innerHTML = "";
     document.getElementById("cited-sources").innerHTML = "";
     document.getElementById("related-links").innerHTML = "";
+    runHooks("reportCleared");
 
     try {
         const data = await postQuery(VIEWS.report.endpoint, query);
@@ -413,6 +416,7 @@ async function fetchNews() {
         shownQuery = cleaned ? data.query : query;
         resultDiv.classList.remove("hidden");
         if (data.query_notice) showNotice(data.query_notice);
+        runHooks("reportShown", { query: shownQuery, answerId: answers.report.answerId });
     } catch (error) {
         answers = {};
         showError(messageFor(error), error);

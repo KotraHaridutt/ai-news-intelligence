@@ -575,6 +575,11 @@ def _request_inputs(kwargs: dict, view: str | None) -> tuple[dict, dict]:
     req = kwargs.get("req")
     if req is not None and getattr(req, "query", None) is not None:
         inputs["query"] = req.query
+    if req is not None and getattr(req, "question", None) is not None:       # POST /api/ask (feature 7)
+        inputs["question"] = req.question
+        # A conversation is one thread in LangSmith. The first question has no id yet: request_span adds it
+        if getattr(req, "conversation_id", None):
+            metadata["thread_id"] = short_hash(str(req.conversation_id))
     if view:
         inputs["view"] = view
     answer_ids = getattr(req, "answer_ids", None)
@@ -696,8 +701,10 @@ def request_span(name: str, view: str | None = None):
                         _run_request_end_hooks(run, e)
                         _record_totals(run, totals)
                         raise
-                    if isinstance(result, dict) and result.get("watch_id") and "thread_id" not in metadata:
-                        run.add_metadata({"thread_id": short_hash(result["watch_id"])})
+                    thread = (result.get("watch_id") or result.get("conversation_id")) if isinstance(result, dict) else None
+                    # A conversation that had expired goes on under a new id, so its new thread wins
+                    if thread and ("thread_id" not in metadata or result.get("conversation_id")):
+                        run.add_metadata({"thread_id": short_hash(thread)})
                     run.add_outputs({"status": 200, "seconds": round(time.perf_counter() - started, 2),
                                      "response": summarize(result)})
                     _run_request_end_hooks(run, None)

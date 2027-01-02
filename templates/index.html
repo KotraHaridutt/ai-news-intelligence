@@ -61,6 +61,9 @@
                     <button id="follow-btn" class="border border-blue-600 text-blue-700 px-4 py-2 rounded-lg hover:bg-blue-50 disabled:opacity-50 disabled:cursor-not-allowed">Follow this topic</button>
                     <span id="follow-note" class="text-sm text-gray-600"></span>
                 </div>
+
+                <!-- Questions about this report (feature 7, static/ask.js). Stays hidden unless ASK_MODE=on -->
+                <section id="ask" class="hidden mt-6" data-mode="{{ ask_mode }}" aria-label="Ask about this report"></section>
             </div>
 
             <div class="col-span-4 md:col-span-1">
@@ -92,5 +95,6 @@
     <script src="/static/updates.js"></script>
     <script src="/static/recap.js"></script>
     <script src="/static/digest.js"></script>
+    <script src="/static/ask.js"></script>
 </body>
 </html>

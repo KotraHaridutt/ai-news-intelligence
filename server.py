@@ -21,7 +21,7 @@ import time
 # --- Our Services ---
 # observability first: it decides whether traces are sent before any model is called
 from services import observability
-from services import api_digest, api_recap, api_scheduler, api_updates
+from services import api_digest, api_recap, api_scheduler, api_updates, ask_service
 from services import cache_service, errors, feedback_service, follow_service, model_versions, rag_service, rerank_service, safety
 from services.errors import AppError
 from services.pipeline_service import get_pipeline_data, build_time
@@ -152,6 +152,13 @@ class FollowRequest(BaseModel):
 
 MAX_ANSWER_IDS = 3
 
+class AskRequest(BaseModel):
+    # A question about the report on the page (feature 7): the report's answer_id, and the id the last
+    # answer gave when this one continues the conversation
+    answer_id: str
+    question: str
+    conversation_id: str | None = None
+
 class FeedbackRequest(BaseModel):
     # A reader's rating of one answer (feature 2, Section J): 1 for 👍, -1 for 👎
     answer_id: str
@@ -196,7 +203,8 @@ async def app_error_handler(request: Request, exc: AppError):
 async def validation_error_handler(request: Request, exc: RequestValidationError):
     log = str(exc.errors())[:300]
     # The generic message asks for a topic, which makes no sense next to a 👍 / 👎
-    error = (errors.rating_invalid(log) if request.url.path == "/api/feedback"
+    error = (errors.question_invalid(log) if request.url.path == "/api/ask"
+             else errors.rating_invalid(log) if request.url.path == "/api/feedback"
              else errors.report_invalid(log) if request.url.path == "/api/feedback/refusal" else errors.invalid_request(log))
     return await app_error_handler(request, error)
 
@@ -265,7 +273,7 @@ def query_notice(checked) -> dict:
 
 @app.get("/", response_class=HTMLResponse)
 async def home(request: Request):
-    return templates.TemplateResponse(request=request, name="index.html", context={})
+    return templates.TemplateResponse(request=request, name="index.html", context={"ask_mode": ask_service.mode()})
 
 
 @app.post("/query")
@@ -330,6 +338,17 @@ async def api_contradictions(req: QueryRequest):
         **await remember_answer(query, "contradictions", rag_data["answer"], data.get("built_at")),
         "time_taken": f"{time.time() - start_time:.2f}s"
     }
+
+# --- Questions about the report on the page (feature 7): services/ask_service.py ---
+
+@app.post("/api/ask")
+@observability.request_span("POST /api/ask", view="ask")
+async def api_ask(req: AskRequest):
+    """Answers a question from the report's own articles, each claim with its sources. 404 until ASK_MODE=on."""
+    start_time = time.time()
+    result = await ask_service.ask(req.answer_id, req.question, req.conversation_id)
+    return {**result.shown, **await remember_answer(result.query, "ask", result.text, result.built_at),
+            "time_taken": f"{time.time() - start_time:.2f}s"}
 
 # --- Following a topic (feature 1): services/follow_service.py ---
 # Reading the story log and unfollowing are Redis-only and aren't traced.

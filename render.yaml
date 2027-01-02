@@ -47,3 +47,6 @@ services:
         sync: false
       - key: DIGEST_FROM
         sync: false
+      # Questions about a report (feature 7): on shows the question box under each report. Not set = off
+      - key: ASK_MODE
+        sync: false

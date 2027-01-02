@@ -210,7 +210,7 @@ def analysis_failed(e: Exception):
 
 # What the user asked for, by prompt type
 _OUTPUT_NAMES = {"report": "report", "timeline": "timeline", "contradictions": "analysis of conflicting reports",
-                 "update": "update", "recap": "weekly recap"}
+                 "update": "update", "recap": "weekly recap", "ask": "answer"}
 
 def report_failed(e: Exception, prompt_type: str):
     """The chat model (or the retrieval step before it) failed."""
@@ -392,6 +392,62 @@ def digest_link_expired(log=""):
 
 def no_recap(log=""):
     return AppError(404, "The next weekly recap for this topic comes on Sunday evening, if there's news.", log)
+
+
+# --- Questions about a report (feature 7) ---
+# Shown next to the question box, not in the main error box. The AI's own failures (busy, too slow, daily limit)
+# use report_failed(e, "ask"), and an empty answer empty_report("ask").
+
+def question_empty():
+    return AppError(400, "Please type a question first.")
+
+def question_invalid(log=""):
+    """A body that isn't {answer_id, question, conversation_id?}."""
+    return AppError(422, "Your question couldn't be read. Please type it again.", log)
+
+def question_too_long(limit: int, log=""):
+    return AppError(400, f"Your question is too long. Please keep it under {limit:,} characters.", log)
+
+def question_refused(log=""):
+    """The intent check put the question in the block band (enforce mode)."""
+    return AppError(400, "This box answers questions about the articles in the report above, so it can't help with that. "
+                         "Try asking about something the report mentions.", log, kind="refused", reportable=True)
+
+def question_only_personal_data(log=""):
+    """Nothing is left to ask once the question's personal data is taken out (enforce mode)."""
+    return AppError(400, "Your question only had personal details in it (such as an email address or phone number), "
+                         "which aren't used to keep them private. Please ask about the news instead.", log,
+                    kind="refused", reportable=True)
+
+def report_expired_for_questions(log=""):
+    """The report's answer or article list expired, or the topic was analyzed again since. Never a hidden new search."""
+    return AppError(409, "This report is more than 2 hours old or has been replaced by a newer one. "
+                         "Analyze the topic again to ask about it.", log)
+
+def questions_unavailable(log=""):
+    """Redis is down: the report's articles can't be read."""
+    return AppError(503, "Questions can't be answered right now. The report above isn't affected. "
+                         "Please try again in a minute.", log)
+
+def questions_used_up(seconds_left=None, log=""):
+    """The free AI calls set aside for questions are used up for today, for every visitor."""
+    return AppError(503, "Today's free questions are used up. They reset at midnight Pacific time"
+                         f"{_until_text(seconds_left)}. You can still analyze topics.", log, _retry_after(seconds_left))
+
+def question_limit(seconds_left=None, log=""):
+    """This visitor's questions for today are used up (limits.QUESTIONS_PER_DAY)."""
+    return AppError(429, "You've asked the maximum number of questions for today. They reset at midnight Pacific time"
+                         f"{_until_text(seconds_left)}. You can still analyze topics.", log, _retry_after(seconds_left), kind="limit")
+
+def question_blocked(log=""):
+    """Gemini's filter blocked the prompt or stopped the answer."""
+    return AppError(422, "The AI service declined to answer this question. Please ask it in another way.", log,
+                    kind="withheld", reportable=True)
+
+def question_answer_withheld(log=""):
+    """The answer failed a safety check of ours (the canary, hateful wording)."""
+    return AppError(502, "The answer couldn't be shown because it failed a safety check. Please ask in another way.", log,
+                    kind="withheld", reportable=True)
 
 
 # --- Rating an answer (feature 2, Section J) ---

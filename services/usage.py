@@ -191,12 +191,12 @@ async def _count_and_log(model: str, counts: dict, line: str, chat: bool):
         totals = None
         print(f"[WARN] Couldn't count Gemini usage: {type(e).__name__}: {e}")
     used = used_today(totals)
-    if not chat and used is not None and model == EMBEDDING_MODEL:
-        _adopt_embedding_day(used)
+    if not chat and totals is not None and model == EMBEDDING_MODEL:
+        _adopt_embedding_day(embedding_texts_in(totals))
     if chat:
         today = f"{used}/{daily_limit(model)}" if used is not None else "?"
     else:
-        today = str(used) if used is not None else "?"
+        today = f"{used} ({embedding_texts_in(totals):,}/{EMBED_TEXTS_PER_DAY:,} texts)" if used is not None else "?"
     print(f"{line}, calls today {today}")
     if chat and used is not None and used >= warn_at(model):
         print(f"[WARN] {model}: {used} of {daily_limit(model)} free requests used today "
@@ -216,7 +216,7 @@ def _error_kind(error) -> str:
 
 
 # --- Chat calls (#31) ---
-VIEWS = ("report", "timeline", "contradictions", "update", "recap")
+VIEWS = ("report", "timeline", "contradictions", "update", "recap", "ask")
 
 
 class UsageHandler(AsyncCallbackHandler):
@@ -273,8 +273,10 @@ class UsageHandler(AsyncCallbackHandler):
             observability.add_totals(gemini_ratings=ratings)
         counts = {"ok": 1, "input_tokens": input_tokens, "output_tokens": output_tokens, "thinking_tokens": thinking}
         # The visitor's daily share (feature 3 #89): answers, not attempts, so Google's busy errors
-        # aren't held against them. Read from this request's context (limits.ClientLimits).
-        _background(limits.count_chat(limits.current_client()))
+        # aren't held against them. Read from this request's context (limits.ClientLimits). A question has
+        # its own daily share (feature 7), counted when it was answered, so it never uses up the reports'.
+        if view != "ask":
+            _background(limits.count_chat(limits.current_client()))
         if block is not None:
             observability.add_totals(gemini_blocks=1, gemini_block=block.label())
             counts["blocked"] = 1
@@ -321,34 +323,35 @@ def record_embedding(model: str, characters: int, texts: int, error=None):
     if error is None:
         cost = cost_usd(model, tokens, 0) or 0
         observability.add_totals(embedding_calls=1, embedding_tokens_est=tokens, embedding_cost_est=cost)
-        counts = {"attempts": 1, "ok": 1, "estimated_tokens": tokens}
+        counts = {"attempts": 1, "ok": 1, "texts": texts, "estimated_tokens": tokens}
         line = f"[INFO] Embedding: {model} {texts} text(s), ~{tokens:,} tokens (estimated), ~${cost:.5f}"
     else:
         kind = _error_kind(error)
         observability.add_totals(embedding_calls=1, embedding_errors=1)
-        counts = {"attempts": 1, kind: 1}
+        counts = {"attempts": 1, "texts": texts, kind: 1}
         line = f"[WARN] Embedding: {model} attempt failed ({kind})"
     _background(_count_and_log(model, counts, line, chat=False))
     return tokens
 
 
 # --- The embedding budget (feature 3, Section L #93) ---
-# gemini-embedding-001's free tier (A1 §4.1): 100 TEXTS a minute (each text of a batch counts) and 100
-# REQUESTS a day (a batch counts once), reset at midnight Pacific. Retrieval needs about 3 requests per
-# fresh topic. Safety's embedding calls (the fallback classifier, J's comparison sample, the coverage and
+# gemini-embedding-001's free tier: 100 TEXTS a minute and 1,000 TEXTS a day, reset at midnight Pacific. Each
+# text of a batch counts, in both (AI Studio showed 269 of 1,000 on 2027-01-02, a day with about 10 requests;
+# until 2026-10 the day's limit was 100 requests, feature 3 A1 §4.1). A fresh topic needs about 30-70 texts, a
+# question 1 or 2. Safety's embedding calls (the fallback classifier, J's comparison sample, the coverage and
 # leak fallbacks) go through rag_service with purpose="safety" and may use only what retrieval leaves:
 # a safety call is refused (EmbeddingBudget) when it would take the minute past SAFETY_EMBED_MINUTE_MAX
-# texts, or when the day already has SAFETY_EMBED_DAY_MAX requests. The check then fails open (#18).
+# texts, or when it would take the day past SAFETY_EMBED_DAY_MAX texts. The check then fails open (#18).
 # Vectors already in the cache cost nothing and are never refused.
 EMBEDDING_MODEL = "gemini-embedding-001"
 EMBED_TEXTS_PER_MINUTE = 100
-EMBED_REQUESTS_PER_DAY = 100
+EMBED_TEXTS_PER_DAY = 1000
 SAFETY_EMBED_MINUTE_MAX = int(os.getenv("SAFETY_EMBED_MINUTE_MAX", "50"))    # half of the minute stays retrieval's
-SAFETY_EMBED_DAY_MAX = int(os.getenv("SAFETY_EMBED_DAY_MAX", "80"))          # the day's last 20 requests too
+SAFETY_EMBED_DAY_MAX = int(os.getenv("SAFETY_EMBED_DAY_MAX", "800"))         # the day's last 200 texts too
 
 # Texts sent in the last minute, in this process (one uvicorn worker on Render): (monotonic time, texts)
 _embed_minute: deque = deque()
-_embed_day = {"day": None, "requests": 0}
+_embed_day = {"day": None, "texts": 0}
 
 
 class EmbeddingBudget(Exception):
@@ -359,16 +362,23 @@ def _embedding_sent(texts: int):
     _embed_minute.append((time.monotonic(), texts))
     day = quota_day()
     if _embed_day["day"] != day:
-        _embed_day.update(day=day, requests=0)
-    _embed_day["requests"] += 1
+        _embed_day.update(day=day, texts=0)
+    _embed_day["texts"] += texts
 
 
-def _adopt_embedding_day(used: int):
+def embedding_texts_in(totals: dict | None) -> int:
+    """The texts in a day's Redis counter, failed attempts included: Google received those too. A day written
+    before texts were counted has only its requests: at least that many."""
+    totals = totals or {}
+    return totals.get("texts", 0) or used_today(totals) or 0
+
+
+def _adopt_embedding_day(texts: int):
     """Redis's count for the day, when it's higher (a restart, scripts and evals on the same key)."""
     day = quota_day()
     if _embed_day["day"] != day:
-        _embed_day.update(day=day, requests=0)
-    _embed_day["requests"] = max(_embed_day["requests"], used)
+        _embed_day.update(day=day, texts=0)
+    _embed_day["texts"] = max(_embed_day["texts"], texts)
 
 
 def embedding_texts_last_minute() -> int:
@@ -378,8 +388,8 @@ def embedding_texts_last_minute() -> int:
     return sum(n for _, n in _embed_minute)
 
 
-def embedding_requests_today() -> int:
-    return _embed_day["requests"] if _embed_day["day"] == quota_day() else 0
+def embedding_texts_today() -> int:
+    return _embed_day["texts"] if _embed_day["day"] == quota_day() else 0
 
 
 def safety_embedding_refusal(texts: int) -> str | None:
@@ -387,9 +397,9 @@ def safety_embedding_refusal(texts: int) -> str | None:
     minute = embedding_texts_last_minute()
     if minute + texts > SAFETY_EMBED_MINUTE_MAX:
         return f"{minute} texts embedded in the last minute + {texts} would pass safety's {SAFETY_EMBED_MINUTE_MAX}"
-    day = embedding_requests_today()
-    if day >= SAFETY_EMBED_DAY_MAX:
-        return f"{day} embedding requests today (safety stops at {SAFETY_EMBED_DAY_MAX} of {EMBED_REQUESTS_PER_DAY})"
+    day = embedding_texts_today()
+    if day + texts > SAFETY_EMBED_DAY_MAX:
+        return f"{day} texts embedded today + {texts} would pass safety's {SAFETY_EMBED_DAY_MAX} of {EMBED_TEXTS_PER_DAY}"
     return None
 
 
@@ -456,10 +466,10 @@ def gnews_used_up():
 
 
 async def load_today():
-    """At startup: today's embedding requests and GNews searches from Redis, so a restart remembers them."""
-    used = used_today(await cache_service.get_usage(EMBEDDING_MODEL, quota_day()))
-    if used:
-        _adopt_embedding_day(used)
+    """At startup: today's embedded texts and GNews searches from Redis, so a restart remembers them."""
+    texts = embedding_texts_in(await cache_service.get_usage(EMBEDDING_MODEL, quota_day()))
+    if texts:
+        _adopt_embedding_day(texts)
     gnews = await cache_service.get_usage(GNEWS, utc_day())
     if gnews:
         _gnews_today()["sent"] = max(0, gnews.get("requests", 0))

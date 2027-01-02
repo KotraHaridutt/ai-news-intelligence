@@ -56,6 +56,8 @@ MINUTE_LIMITS = {
     # A digest sign-up sends an email; confirming and unsubscribing only read and write Redis
     "digest": _env_int("RATE_LIMIT_DIGEST", 3),
     "digest_link": _env_int("RATE_LIMIT_DIGEST_LINK", 10),
+    # Feature 7: a question is one Flash-Lite call (15 a minute for everyone) and one Clef call or two
+    "ask": _env_int("RATE_LIMIT_ASK", 6),
 }
 # Requests with a wrong scheduler token, per address per minute (feature 6 #14)
 WRONG_TOKENS = _env_int("RATE_LIMIT_WRONG_TOKENS", 5)
@@ -67,6 +69,9 @@ DAILY_CHAT_SHARE = _env_int("DAILY_CHAT_SHARE", 10)
 FOLLOWS_PER_DAY = _env_int("FOLLOWS_PER_DAY", 10)
 # Digest sign-ups per visitor per day (feature 6 Q13): each one sends an email to an address they typed
 DIGESTS_PER_DAY = _env_int("DIGESTS_PER_DAY", 3)
+# Questions answered per visitor per day (feature 7), apart from the chat share above: they use another model's
+# daily calls. "The articles don't say" counts too, because it costs the same call; an error doesn't.
+QUESTIONS_PER_DAY = _env_int("QUESTIONS_PER_DAY", 20)
 # The largest body the app accepts (#88). The largest real body: a rating with a 1,000-character comment,
 # or a Follow with a 1,000-character topic (C #21 reads up to 1,000), each at most ~6 KB even if every
 # character is JSON-escaped. Bigger bodies get the specific "too long" messages; this only stops floods.
@@ -101,8 +106,10 @@ _ROUTES = {
     "/api/digest": ("digest", "digests"),
     "/api/digest/confirm": ("digest_link", None),
     "/api/digest/unsubscribe": ("digest_link", None),
+    "/api/ask": ("ask", "questions"),                    # feature 7
 }
-_DAILY = {"chat": lambda: DAILY_CHAT_SHARE, "follows": lambda: FOLLOWS_PER_DAY, "digests": lambda: DIGESTS_PER_DAY}
+_DAILY = {"chat": lambda: DAILY_CHAT_SHARE, "follows": lambda: FOLLOWS_PER_DAY, "digests": lambda: DIGESTS_PER_DAY,
+          "questions": lambda: QUESTIONS_PER_DAY}
 _BODY_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 
@@ -257,7 +264,8 @@ async def check_route(bucket: str, daily: str | None, client: str, state: dict |
             if mode == "enforce":
                 events.record(event)
                 log = f"{daily}: {used} today (limit {share}), client {client}"
-                refusal = {"chat": errors.daily_share_used, "follows": errors.follow_limit, "digests": errors.digest_limit}
+                refusal = {"chat": errors.daily_share_used, "follows": errors.follow_limit, "digests": errors.digest_limit,
+                           "questions": errors.question_limit}
                 return refusal[daily](until_reset, log)
             note_event(event)
     return None
@@ -314,6 +322,14 @@ async def count_digest(client: str | None):
     await cache_service.incr_counter(cache_service.limit_key("digests", day, client), _DAY_TTL)
 
 
+async def count_question(client: str | None):
+    """Feature 7: one answered question for this visitor today."""
+    if client is None or settings.mode("rate_limit") == "off":
+        return
+    day, _ = _day()
+    await cache_service.incr_counter(cache_service.limit_key("questions", day, client), _DAY_TTL)
+
+
 async def check_tokens(address: str) -> errors.AppError | None:
     """Feature 6 #14: an address that sent several wrong scheduler tokens this minute waits for the next one.
     Always on (like the body cap): nobody sends these by accident. Fails open without Redis."""
@@ -336,7 +352,7 @@ def status() -> str:
         return "limits off"
     where = "Redis" if cache_service.redis_client is not None else "no Redis: per-visitor limits fail open"
     return (f"limits {mode} ({where}; per minute " + ", ".join(f"{k} {v}" for k, v in MINUTE_LIMITS.items())
-            + f"; {DAILY_CHAT_SHARE} chat calls and {FOLLOWS_PER_DAY} follows per visitor a day; "
+            + f"; {DAILY_CHAT_SHARE} chat calls, {FOLLOWS_PER_DAY} follows and {QUESTIONS_PER_DAY} questions per visitor a day; "
             f"bodies up to {MAX_BODY_BYTES:,} bytes; client = X-Forwarded-For entry {CLIENT_IP_HOPS} from the right)")
 
 
@@ -439,5 +455,7 @@ class ClientLimits:
                 await count_follow(client)
             elif route[1] == "digests":
                 await count_digest(client)
+            elif route[1] == "questions":
+                await count_question(client)
         if internal and status["code"] == 401:
             await count_wrong_token(client)

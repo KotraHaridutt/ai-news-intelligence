@@ -51,7 +51,7 @@ async def startup():
         line = line[:-1] + f"; {clef.neurons_today():.0f} Clef neurons used today."
     print(line)
     print(f"[INFO] Limits: {limits.status()}; GNews {usage.gnews_sent_today()}/{usage.GNEWS_DAILY_LIMIT} today; "
-          f"{usage.embedding_requests_today()}/{usage.EMBED_REQUESTS_PER_DAY} embedding requests today "
+          f"{usage.embedding_texts_today()}/{usage.EMBED_TEXTS_PER_DAY} texts embedded today "
           f"(safety stops at {usage.SAFETY_EMBED_DAY_MAX}).")
     # Section M: no tools on any chat model (#96), scrapes reach public addresses only (#98), API requests (#100)
     print(f"[INFO] Agency: {agency.status()}; scrapes: public addresses only, checked on every connection, "

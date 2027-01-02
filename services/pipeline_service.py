@@ -262,10 +262,11 @@ def _check_provenance(articles) -> dict:
 
 
 @observability.traced("pages", inputs=_articles_in, outputs=lambda with_text: {"with_text": len(with_text)})
-async def _attach_pages(articles):
+async def _attach_pages(articles, scrape: bool = True):
     """
     Reads page texts from the cache, scrapes only the URLs that aren't cached,
     caches the newly scraped ones and returns copies of the articles that have text.
+    scrape=False (a question about a report, feature 7): cached pages only.
     Feature 3 G: blocked sites and purged URLs are left out first (#54, #55); each copy carries its
     page's provenance (#50: final URL, site, fetch time, text hash, the page's own date), and the
     redirect (#51) and date (#53) checks run on it.
@@ -274,7 +275,7 @@ async def _attach_pages(articles):
     urls = list(dict.fromkeys(article['url'] for article in articles))
     pages = await cache_service.get_page_records(urls) if urls else {}
 
-    to_scrape = [url for url in urls if url not in pages]
+    to_scrape = [url for url in urls if url not in pages] if scrape else []
     scraped = {}
     if to_scrape:
         # A scrape gives records; a page's text alone (an older caller or a test) is a record without provenance
@@ -295,7 +296,7 @@ async def _attach_pages(articles):
 
 @observability.traced("rebuild_from_cache", inputs=lambda a: {"articles": len(a["cached"].get("articles", []))},
                       outputs=_summary)
-async def _rebuild_from_cache(cached):
+async def _rebuild_from_cache(cached, scrape: bool = True):
     """
     Hit path: cached article list -> page texts -> chunk -> cached vectors -> FAISS.
     Returns None if none of the cached articles has text any more, so the caller falls
@@ -306,9 +307,10 @@ async def _rebuild_from_cache(cached):
     _, excluded = await _screen(articles)
     indexed = [article for article in articles if article.get("indexed", True) and article['url'] not in excluded]
 
-    with_text = await _attach_pages(indexed)
+    with_text = await _attach_pages(indexed) if scrape else await _attach_pages(indexed, scrape=False)
     if len(with_text) < len(indexed):
-        print(f"[WARN] {len(indexed) - len(with_text)} cached article(s) couldn't be re-scraped and are left out of the index.")
+        print(f"[WARN] {len(indexed) - len(with_text)} cached article(s) "
+              f"{'could not be re-scraped' if scrape else 'have no cached page'} and are left out of the index.")
 
     # If Gemini fails this raises AppError and there is no fallback: a full build would
     # need Gemini too, and would spend a GNews request (free plan: 1/s, 100/day) on the way.
@@ -323,6 +325,19 @@ async def _rebuild_from_cache(cached):
                           if link.get("url") not in excluded and not provenance.blocked_by(link.get("url"))],
         "built_at": cached.get("built_at"),
     }
+
+
+async def cached_report(query: str, built_at: str | None) -> dict | None:
+    """
+    The articles and index a report was written from, for a question about it (feature 7), or None when they're
+    gone: the list expired (2 h), or the topic was built again since, so the report on the page came from other
+    articles. Redis only: never a news search, never a scrape. Raises cache_service.WatchStoreUnavailable when
+    Redis can't be read (an outage isn't an expired report), AppError if Gemini must embed a chunk and fails.
+    """
+    cached = await cache_service.get_articles(cache_service.normalize_query(query), strict=True)
+    if cached is None or not built_at or cached.get("built_at") != built_at:
+        return None
+    return await _rebuild_from_cache(cached, scrape=False)
 
 
 @observability.traced("full_build", outputs=_summary)
