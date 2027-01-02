@@ -82,7 +82,7 @@ async def used_today(now: datetime | None = None) -> dict:
         cache_service.get_usage(usage.GNEWS, day), cache_service.get_usage("clef", day))
     # A model Google already refused today has nothing left, whatever our own count says
     left = (None if any(counts is None for counts in chats) else
-            sum(max(0, usage.DAILY_LIMIT - usage.used_today(counts)) for model, counts in zip(models, chats)
+            sum(max(0, usage.daily_limit(model) - usage.used_today(counts)) for model, counts in zip(models, chats)
                 if usage.exhausted(model) is None))
     searches = None if gnews is None else gnews.get("requests", 0)
     spent = None if neurons is None else neurons.get("neurons_x100", 0) / 100

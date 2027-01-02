@@ -1,0 +1,95 @@
+# Checks (short fixes, Section C): runs on every push to main and every pull request, Dependabot's included.
+# No real key and no free quota is used: the tests replace GNews, Gemini, Clef, Cohere, Redis, Resend and
+# LangSmith with fakes, and nothing here sets a real one.
+#
+# The tests live in a private repository, which is checked out into .local/ (git-ignored here, the same place as on
+# the computer they're written on). It needs one secret, TESTS_DEPLOY_KEY: an SSH key that can only read that
+# repository. It's stored twice, because GitHub gives Dependabot's pull requests only Dependabot's secrets:
+#   Settings -> Secrets and variables -> Actions, and -> Dependabot
+# A pull request from a fork gets no secrets, so it runs the packages job only.
+#
+# These logs are public: a failed check prints its name and its detail line, all of it about fake data.
+
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch replaces the run that's still going
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON: "3.12"            # Render's version (render.yaml)
+  PYTHONIOENCODING: utf-8
+
+jobs:
+  packages:
+    name: Packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON }}
+          cache: pip
+      - name: Install what Render installs
+        run: pip install -r requirements.txt
+      - name: Every package is pinned, and the pins fit together
+        run: python scripts/pin_requirements.py --check && pip check
+      - name: The app starts
+        run: python -c "import server; print('The app imports with these versions.')"
+      - name: static/tailwind.css is up to date
+        run: python scripts/build_css.py --check
+      # In its own environment, like scripts/audit_deps.ps1, so it adds nothing to the app's packages
+      - name: No known vulnerabilities (PyPI and OSV)
+        run: |
+          python -m venv "$RUNNER_TEMP/audit"
+          "$RUNNER_TEMP/audit/bin/pip" install --quiet pip-audit==2.10.1
+          for source in pypi osv; do
+            "$RUNNER_TEMP/audit/bin/pip-audit" -r requirements.txt --no-deps --disable-pip --progress-spinner off -s "$source"
+          done
+
+  tests:
+    name: Tests (${{ matrix.lane }})
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false      # show every lane's failures, not only the first one's
+      matrix:
+        lane: ["1", "2", "3", "4", "alone"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0        # two suites compare today's code with older commits
+      - name: Get the tests
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository }}-tests
+          ssh-key: ${{ secrets.TESTS_DEPLOY_KEY }}
+          path: .local
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON }}
+          cache: pip
+      - if: matrix.lane == '3'  # the page's script tests
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Install the app's packages and the tests' own
+        run: pip install -r requirements.txt -r .local/requirements-tests.txt
+      - name: Run lane ${{ matrix.lane }}
+        run: python .local/tests/run_all.py --ci --lane ${{ matrix.lane }}

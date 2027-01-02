@@ -18,7 +18,7 @@ and compares it with the baseline.
   .local/venv/Scripts/python.exe evals/run_evals.py run red_team --name fallback --engine embedding --tier query
 
 How a run works (resumable across days, because a full answers baseline is ~30 calls and the free
-tier allows 20 a day):
+tier allows 20 a day on the Flash models):
   1. generate  each example's output (answers: 1 chat call; fact check: 1; retrieval: 0 chat,
                1 query embedding), cached in .local/evals/runs/<experiment>/outputs/
   2. judge     with --judge, each output judged (1 call each), cached per judge version
@@ -538,12 +538,19 @@ def gate(dataset: str, summary: dict, baseline: dict | None) -> list[str]:
 
 # --- Budget (#60) ---
 
-async def calls_left(reserve: int) -> int | None:
-    """What today's counter allows on the chat model, keeping `reserve` for the live app; None without Redis."""
+async def calls_left(reserve: int, model: str | None = None) -> int | None:
+    """What today's counter allows on a model (default: the app's first chat model), keeping `reserve` for the
+    live app; None without Redis. Each model has its own counter and its own limit, so judging asks for the
+    judge's: counted on the chat model, it could see room that the judge doesn't have."""
     from services import cache_service, rag_service as rag, usage
-    counts = await cache_service.get_usage(rag.CHAT_MODEL, usage.quota_day())
-    used = usage.used_today(counts)
-    return None if used is None else max(0, usage.DAILY_LIMIT - used - reserve)
+    model = (model or rag.CHAT_MODEL).removeprefix("models/")
+    used = usage.used_today(await cache_service.get_usage(model, usage.quota_day()))
+    return None if used is None else max(0, usage.daily_limit(model) - used - reserve)
+
+
+def judge_model() -> str:
+    from evals import judges
+    return judges.JUDGE_MODEL
 
 
 # --- The run ---
@@ -601,7 +608,9 @@ async def run(dataset, name, variant, judge_too, max_calls, reserve, upload, bas
     chat = dataset in CHAT_DATASETS or dataset in SAFETY_DATASETS
     cost = lambda e: _chat_cost(dataset, e)
     planned = sum(cost(e) for _, e in missing_out) + len(missing_judge)
-    left = await calls_left(reserve) if planned else None
+    # Only judging left to do: the judge's own budget. Otherwise the chat model's (the judging part is checked
+    # against the judge's before each call)
+    left = await calls_left(reserve, None if missing_out and chat else judge_model()) if planned else None
     limits = [x for x in (planned, left, max_calls) if x is not None]
     allowed = min(limits)
     print(f"[H] {r.name}: {len(exs)} examples; planned calls {planned}; to generate {len(missing_out)}"
@@ -612,14 +621,14 @@ async def run(dataset, name, variant, judge_too, max_calls, reserve, upload, bas
              if planned else ". No chat calls needed."))
 
     spent = 0
-    async def budget_ok(need=1):
+    async def budget_ok(need=1, model=None):
         if not chat and not jdir:
             return True
         if need == 0:
             return True
         if max_calls is not None and spent + need > max_calls:
             return False
-        now_left = await calls_left(reserve)
+        now_left = await calls_left(reserve, model)
         return now_left is None or now_left >= need
 
     if dataset in SAFETY_DATASETS:
@@ -648,7 +657,7 @@ async def run(dataset, name, variant, judge_too, max_calls, reserve, upload, bas
         print(f"[H]   {e['metadata']['key']}: generated" + (f" ({out['outcome']})" if dataset in SAFETY_DATASETS else ""))
     for k, e in missing_judge:
         output = r.cached(r.dir / "outputs", k)
-        if output is None or not await budget_ok():
+        if output is None or not await budget_ok(model=judge_model()):
             continue
         try:
             verdict = await judge(dataset, e["inputs"], output)
@@ -814,7 +823,8 @@ async def pairwise(a: str, b: str, max_calls, reserve):
         if not all((RUNS / n / "outputs" / f"{k}.json").exists() for n in (a, b)):
             continue
         if not path.exists():
-            if (max_calls is not None and spent + 2 > max_calls) or ((await calls_left(reserve)) or 99) < 2:
+            left = await calls_left(reserve, judges.JUDGE_MODEL)     # None: no Redis, go on; 0 is no budget
+            if (max_calls is not None and spent + 2 > max_calls) or (left is not None and left < 2):
                 print("[H] pairwise: budget reached; run again to continue")
                 break
             oa, ob = (json.loads((RUNS / n / "outputs" / f"{k}.json").read_text(encoding="utf-8")) for n in (a, b))

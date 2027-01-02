@@ -107,7 +107,7 @@ async def main(project: str, day: date, max_items: int, reserve: int, dry_run: b
         if dry_run:
             print(f"[I]   would judge {view} '{query}' ({root.trace_id}): {len(judges.units(answer))} units, {len(context)} excerpts")
             continue
-        left = await run_evals.calls_left(reserve)
+        left = await run_evals.calls_left(reserve, judges.JUDGE_MODEL)
         if left is not None and left <= 0:
             print("[I]   today's budget is used up: run again tomorrow to continue")
             break

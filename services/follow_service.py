@@ -16,7 +16,7 @@ from services.safety import output, privacy
 # check (fact_check_service). server.py only adds the routes.
 
 # A check this soon after the last one returns the stored result: no GNews or Gemini call
-# (feature-1 decision #16). Both quotas are small (100 GNews requests and 20 chat calls a day).
+# (feature-1 decision #16). Both quotas are small (100 GNews requests a day, 20 chat calls on the first model).
 UNREADABLE_MAX = 100          # addresses of listed but unreadable articles kept per topic
 REUSE_MINUTES = 30
 

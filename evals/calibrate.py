@@ -118,10 +118,11 @@ async def prepare():
           + (f"; still missing: {', '.join(missing)}" if missing else ""))
 
 
-async def _budget_left(reserve: int = 2) -> bool:
-    """The experiment runner's budget guard (Section H): today's counter, keeping `reserve` for the app."""
+async def _budget_left(reserve: int = 2, model: str | None = None) -> bool:
+    """The experiment runner's budget guard (Section H): today's counter for the model that will be called
+    (default: the app's chat model), keeping `reserve` for the app."""
     from evals import run_evals
-    left = await run_evals.calls_left(reserve)
+    left = await run_evals.calls_left(reserve, model)
     if left is not None and left <= 0:
         print("[G] today's chat budget is used up: stopped, run again after midnight Pacific time")
         return False
@@ -144,7 +145,7 @@ async def judge():
         if path.exists():
             print(f"[G] {item['id']}: already judged")
             continue
-        if not await _budget_left():
+        if not await _budget_left(model=judges.JUDGE_MODEL):
             return
         try:
             if item["kind"] == "answer":

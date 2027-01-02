@@ -1,9 +1,11 @@
 # AI News Intelligence
 
+[![Checks](https://github.com/KotraHaridutt/ai-news-intelligence/actions/workflows/checks.yml/badge.svg?branch=main)](https://github.com/KotraHaridutt/ai-news-intelligence/actions/workflows/checks.yml)
+
 Turn a topic's news coverage into one grounded briefing. Enter a topic, and the app fetches recent coverage, scrapes the full text, groups duplicate stories, keeps one or two articles per story, and uses retrieval-augmented generation (RAG) over what's left to produce an **intelligence report**, a **timeline**, and an analysis of **where sources disagree**, with links back to every source used. **Follow** a topic, and later checks show only what's new since you last looked: new stories, and new facts about the ones you've already read.
 
 **Live demo:** https://ai-news-intelligence-xdtc.onrender.com
-*(Free-tier hosting: the first request after a period of inactivity can take up to a minute while the server wakes up.)*
+*(Free-tier hosting: kept awake from 07:00 to midnight India time. At other hours the first request can take up to a minute while the server wakes up.)*
 
 ---
 
@@ -347,6 +349,8 @@ For reranking, also set `RERANK_MODE=on`, `RERANK_ENGINE=cohere` and `COHERE_API
 
 For the safety checks, set `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_AI_GATEWAY_ID` (`render.yaml` asks for them; see [LLM safety](#llm-safety)). Without them every meaning-based check uses the embedding fallback or fails open. Guards start in `monitor`; set `SAFETY_<CHECK>=enforce` in Render's environment to let one act.
 
+**To keep a free instance awake**, let an outside timer (cron-job.org) open the page every 10 minutes. Render gives the whole workspace 750 free hours a month and suspends every free service when they're used up, so leave the night out (17 hours a day is 527).
+
 For tracing in production, also set `LANGSMITH_API_KEY` (`render.yaml` asks for it and sets `LANGSMITH_TRACING=true`, `APP_ENV=prod`, project `ai-news-prod`). After the first traced request, run `scripts/setup_review_queue.py --project ai-news-prod` and `scripts/setup_monitoring.py --project ai-news-prod`, then create the five alerts it prints in the LangSmith UI.
 
 ### Automatic checks and the digest (optional)
@@ -376,7 +380,7 @@ The app is traced end to end with [LangSmith](https://smith.langchain.com) (feat
 |---|---|
 | **Traces** | One trace per request, named after its route (`POST /query`, ...), with spans for each step: GNews search, scraping, grouping, indexing, retrieval, every chat attempt (retries and fallback visible), the follow check's novelty steps and fact check. A followed topic's checks share a thread. Errors carry their status, the user's message and a `ref`. |
 | **Privacy** | API keys, tokens and Redis passwords, then personal data (emails, phone numbers, card and ID numbers), are masked before anything leaves the process; long texts are trimmed; watch ids and answer ids leave the server only as hashes. Tracing runs on background threads and never fails or slows a request (measured in prod: +1 ms median). |
-| **Tokens and cost** | Every chat attempt's input, output and thinking tokens and its cost; embeddings with estimated tokens. Per request: `cost_usd`, `chat_calls`, `answered_by` (primary or fallback). A Redis counter per model per Pacific day mirrors Gemini's free quota (20 a day), and a model out of quota is skipped until midnight Pacific. |
+| **Tokens and cost** | Every chat attempt's input, output and thinking tokens and its cost; embeddings with estimated tokens. Per request: `cost_usd`, `chat_calls`, `answered_by` (primary or fallback). A Redis counter per model per Pacific day mirrors Gemini's free quota (20 a day for 3.6 Flash, 500 for 3.5 Flash-Lite; `GEMINI_DAILY_LIMITS`), and a model out of quota is skipped until midnight Pacific. |
 | **Versions** | Every prompt has a version (a hash of its text) and the settings a `config_version`; both are on every trace and saved answer. Prompts are mirrored to the LangSmith Prompt Hub (`scripts/push_prompts.py`). |
 | **Evals** | Frozen eval data and 4 private datasets (retrieval, answers, fact check, prompt injection), free code checks, retrieval scores, per-sentence LLM judges with calibration against reviewed labels, and a resumable experiment runner inside the daily budget (`evals/run_evals.py`: run, compare, pairwise, thresholds). |
 | **Online checks** | The free code checks run on every live answer and every fact check, as feedback on its trace; `evals/judge_yesterday.py` runs the LLM judge on a day's real answers by hand. |
@@ -394,7 +398,7 @@ python evals/run_evals.py compare <experiment-a> <experiment-b> --pairwise
 python evals/judge_yesterday.py --dry-run                # what yesterday's real answers would cost to judge
 ```
 
-**Free-plan limits that shape it:** Gemini allows 20 chat calls a day per model, so evals are resumable across days and LLM judging of live traffic is run by hand. LangSmith keeps traces 14 days on the free plan; worth-keeping examples go to datasets. LangSmith alerts can't email, so they go to ntfy.sh.
+**Free-plan limits that shape it:** Gemini allows 20 chat calls a day on each Flash model (500 on Flash-Lite), so evals are resumable across days and LLM judging of live traffic is run by hand. LangSmith keeps traces 14 days on the free plan; worth-keeping examples go to datasets. LangSmith alerts can't email, so they go to ntfy.sh.
 
 ---
 
@@ -534,7 +538,7 @@ ai-news-intelligence/
 ├── templates/index.html         # Web UI: report / timeline / contradictions tabs, Following list, update view
 ├── static/app.js                # The page's script (no inline script: the CSP allows only files from here)
 ├── static/updates.js, digest.js, recap.js   # Unread badges, digest sign-up, weekly recap
-├── .github/workflows/           # The scheduler's run and its backup timer
+├── .github/workflows/           # Checks on every push and pull request; the scheduler's run and its backup timer
 ├── static/tailwind.css          # Built from styles/ by scripts/build_css.py
 ├── styles/                      # Tailwind input CSS and config
 ├── render.yaml                  # Render deployment blueprint
@@ -581,7 +585,7 @@ Limits of following, on the free plans:
 - **10 articles per check:** a busy topic can have more new articles than one search returns; the check shows the 10 best matches. On Sunday the busiest day is searched again in two halves.
 - **8 topics a morning:** with more followed topics than that, each gets its turn every second or third day.
 - **No account:** followed topics live in the browser; a link moves one to another browser, and a topic expires after 30 days without a visit.
-- **20 AI calls a day per model** on the Gemini free tier, shared by reports and checks (a check with nothing unseen uses none).
+- **20 AI calls a day on the first model** (3.6 Flash) of the Gemini free tier, shared by reports and checks; after that the fallback (3.5 Flash-Lite, 500 a day) answers. A check with nothing unseen uses none.
 
 ## License
 

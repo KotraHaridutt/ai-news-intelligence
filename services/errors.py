@@ -124,7 +124,7 @@ AI_NOT_CONFIGURED = "The AI service isn't set up correctly on the server. Please
 BUSY_CODES = {429, 500, 502, 503}
 CONFIG_CODES = {401, 403, 404}   # bad key, no permission, unknown model name
 
-# The free tier allows a fixed number of requests per model per day (20 chat calls). When they're
+# The free tier allows a fixed number of requests per model per day (usage.DAILY_LIMITS). When they're
 # used up, Gemini answers 429 with quotaId "GenerateRequestsPerDayPerProjectPerModel-FreeTier" and
 # a retryDelay until the reset (midnight Pacific time), e.g. "retryDelay': '27370s'" (seen
 # 2026-10-11). A per-minute 429 says "PerMinute" instead and passes in seconds.

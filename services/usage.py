@@ -32,15 +32,21 @@ MODEL_PRICES = {
 }
 
 
+def _named(table: dict, model: str | None) -> str | None:
+    """The table's name for a model: 'models/gemini-3.6-flash-07-2026' is 'gemini-3.6-flash' (longest name that
+    fits), or None."""
+    name = (model or "").removeprefix("models/")
+    return max((key for key in table if name == key or name.startswith(key + "-")), key=len, default=None)
+
+
 def prices_for(model: str | None, on: date | None = None) -> tuple[float, float] | None:
     """(input, output) USD per 1M tokens for a model on a day, or None for a model not in the table.
     'models/gemini-3.6-flash-07-2026' matches 'gemini-3.6-flash' (longest name that fits)."""
-    name = (model or "").removeprefix("models/")
-    keys = [key for key in MODEL_PRICES if name == key or name.startswith(key + "-")]
-    if not keys:
+    key = _named(MODEL_PRICES, model)
+    if key is None:
         return None
     day = (on or datetime.now(timezone.utc).date()).isoformat()
-    current = [row for row in MODEL_PRICES[max(keys, key=len)] if row[0] <= day]
+    current = [row for row in MODEL_PRICES[key] if row[0] <= day]
     return (current[-1][1], current[-1][2]) if current else None
 
 
@@ -63,11 +69,42 @@ def estimate_tokens(characters: int) -> int:
 
 
 # --- The daily quota (#33, #34) ---
-# The free tier allows GEMINI_DAILY_LIMIT chat requests per model per day (20, seen 2026-10-11),
-# reset at midnight Pacific time.
+# The free tier allows a number of chat requests per model per day, reset at midnight Pacific time. Each
+# model has its own: 20 for the Flash models, 500 for Flash-Lite (AI Studio, Rate limits, 2027-01-02; Google's
+# docs no longer publish them, and they change). Until then every model was counted against 20.
+#   GEMINI_DAILY_LIMIT    the limit of a model that isn't listed (default 20)
+#   GEMINI_DAILY_LIMITS   per model, over the list below: "gemini-3.6-flash=20,gemini-3.5-flash-lite=500"
 QUOTA_TZ = ZoneInfo("America/Los_Angeles")
 DAILY_LIMIT = int(os.getenv("GEMINI_DAILY_LIMIT", "20"))
-WARN_AT = max(1, DAILY_LIMIT - 4)
+
+
+def _limits_from(text: str | None) -> dict[str, int]:
+    """{model: requests a day} from "model=number,model=number". An entry that can't be read is named in the
+    log and skipped: a typo in a setting must not stop the app from starting."""
+    limits_ = {}
+    for entry in filter(None, (part.strip() for part in (text or "").split(","))):
+        name, _, number = (part.strip() for part in entry.partition("="))
+        name = name.removeprefix("models/")
+        if name and number.isascii() and number.isdigit():
+            limits_[name] = int(number)
+        else:
+            print(f"[WARN] GEMINI_DAILY_LIMITS: '{entry}' isn't model=number, skipped.")
+    return limits_
+
+
+DAILY_LIMITS = {"gemini-3.5-flash-lite": 500, **_limits_from(os.getenv("GEMINI_DAILY_LIMITS"))}
+
+
+def daily_limit(model: str | None) -> int:
+    """Free chat requests a day for a model."""
+    key = _named(DAILY_LIMITS, model)
+    return DAILY_LIMIT if key is None else DAILY_LIMITS[key]
+
+
+def warn_at(model: str | None) -> int:
+    """From how many requests a day the log warns: the last 4 of a small limit, the last tenth of a big one."""
+    limit = daily_limit(model)
+    return max(1, limit - max(4, limit // 10))
 
 
 def quota_day(now: datetime | None = None) -> str:
@@ -157,17 +194,19 @@ async def _count_and_log(model: str, counts: dict, line: str, chat: bool):
     if not chat and used is not None and model == EMBEDDING_MODEL:
         _adopt_embedding_day(used)
     if chat:
-        today = f"{used}/{DAILY_LIMIT}" if used is not None else "?"
+        today = f"{used}/{daily_limit(model)}" if used is not None else "?"
     else:
         today = str(used) if used is not None else "?"
     print(f"{line}, calls today {today}")
-    if chat and used is not None and used >= WARN_AT:
-        print(f"[WARN] {model}: {used} of {DAILY_LIMIT} free requests used today "
+    if chat and used is not None and used >= warn_at(model):
+        print(f"[WARN] {model}: {used} of {daily_limit(model)} free requests used today "
               f"(resets at midnight Pacific, in {seconds_to_reset() / 3600:.1f} h).")
 
 
 def _error_kind(error) -> str:
     """The counter field for a failed attempt."""
+    if isinstance(error, asyncio.CancelledError):
+        return "cancelled"
     if errors.is_daily_quota_error(error):
         return "daily_limit"
     if isinstance(error, (TimeoutError, asyncio.TimeoutError)):
@@ -258,13 +297,16 @@ class UsageHandler(AsyncCallbackHandler):
         kind = _error_kind(error)
         if kind == "daily_limit":
             mark_exhausted(model, errors.retry_after_seconds(error))
-        observability.add_totals(chat_errors=1)
+        # Cut off by the app's own deadline: LangChain reports it here since 1.9, before that no callback
+        # came. Gemini didn't fail, so it isn't one of the request's errors.
+        if kind != "cancelled":
+            observability.add_totals(chat_errors=1)
         line = f"[WARN] LLM {view}: {model} attempt failed ({kind}) after {time.perf_counter() - started:.1f} s"
         _background(_count_and_log(model, {kind: 1}, line, chat=True))
 
 
 def forget(run_ids):
-    """Attempts a deadline cancelled: no end callback will come, so their start entries are dropped."""
+    """Attempts a deadline cancelled without an end callback (LangChain before 1.9): their start entries are dropped."""
     for handler in UsageHandler._all:
         for run_id in run_ids:
             handler._started.pop(run_id, None)

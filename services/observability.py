@@ -376,6 +376,8 @@ def _wait_for_feedback(timeout: float):
 # LangChain is then interrupted inside asyncio.gather and never calls on_llm_error, so the attempt's
 # run is never closed: LangSmith showed it "pending" for good (live run, 2026-10-21). The usage
 # callback registers each chat run here while it runs, and the deadline handlers close what's left.
+# Since langchain-core 1.9 LangChain closes such a run itself (its error is CancelledError), so there
+# is normally nothing left here. Kept for a run that LangChain misses.
 _open_llm_runs: ContextVar[dict | None] = ContextVar("open_llm_runs", default=None)
 
 
